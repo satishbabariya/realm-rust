@@ -118,7 +118,10 @@ impl<'a> WriteWindowMgr<'a> {
         let map_windows = Vec::with_capacity(MAX_WINDOWS); // Throws
         // The block is larger than the file, so that one window is enough.
         let bits = usize::BITS - alloc.total_size().leading_zeros();
-        let window_alignment = (1 << bits).max(1024 * 1024);
+        const MIN_ALIGNMENT: usize = 1024 * 1024;
+        // A program on a phone gets less address space.
+        let is_large = !cfg!(all(target_vendor = "apple", not(target_os = "macos")));
+        let window_alignment = if is_large { MIN_ALIGNMENT.max(1 << bits) } else { MIN_ALIGNMENT };
         WriteWindowMgr { alloc, durability, map_windows, window_alignment, monitor: monitor.cloned() }
     }
 

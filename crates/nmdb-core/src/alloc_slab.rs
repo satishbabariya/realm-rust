@@ -339,9 +339,9 @@ impl SlabAlloc {
         self.slabs.values(|slab| slab.ref_end).last().unwrap_or(self.baseline())
     }
 
-    /// Calls `f` with `get_file_path_for_assertions()`.
-    pub(crate) fn with_file_path<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-        f(self.file().path())
+    /// `get_file_path_for_assertions()`
+    pub(crate) fn file_path(&self) -> &[u8] {
+        self.file().path()
     }
 
     /// Calls `f` with the top array at `top_ref`. If that is 0, the array is not attached.
@@ -363,13 +363,10 @@ impl SlabAlloc {
         if holds {
             return;
         }
-        self.with_file_path(|path| {
-            let mut args = Vec::new();
-            values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
-            args.push(Printable::bytes(path));
-            const FILE: &str = cpp_file!("/alloc_slab.cpp");
-            crate::terminate::terminate_with_info(message, FILE, line, names, &args)
-        })
+        let mut args = values.iter().map(|value| Printable::uint(*value as u64)).collect::<Vec<_>>();
+        args.push(Printable::bytes(self.file_path()));
+        const FILE: &str = cpp_file!("/alloc_slab.cpp");
+        crate::terminate::terminate_with_info(message, FILE, line, names, &args)
     }
 
     // --- Allocating nodes ---

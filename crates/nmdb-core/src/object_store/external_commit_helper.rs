@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,67 +21,12 @@ use crate::error_codes::code;
 use crate::fifo_helper::try_create;
 use crate::file::file_error;
 use crate::libstdcxx::std_hash;
+use crate::object_store::poller::{Poller, When};
 
 use libc::O_NONBLOCK;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-// ---------------------------------------------------------------------------
-// epoll
-// ---------------------------------------------------------------------------
-
-use libc::{epoll_event as EpollEvent, EPOLLIN, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL};
-/// Only when something new was written.
-const EPOLLET: u32 = libc::EPOLLET as u32;
-const EPOLLIN_FLAG: u32 = EPOLLIN as u32;
-
-/// Waits for files that have something to read.
-struct Epoll(OwnedFd);
-
-impl Epoll {
-    fn new() -> io::Result<Self> {
-        // SAFETY: the function has no pointers.
-        let fd = unsafe { libc::epoll_create1(EPOLL_CLOEXEC) };
-        if fd == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the file is new.
-        Ok(Epoll(unsafe { OwnedFd::from_raw_fd(fd) }))
-    }
-
-    fn control(&self, operation: i32, fd: BorrowedFd<'_>, event: Option<&mut EpollEvent>) -> io::Result<()> {
-        let event = event.map_or(core::ptr::null_mut(), |event| &raw mut *event);
-        // SAFETY: both files are open, and the event is only used in the call.
-        let result = unsafe { libc::epoll_ctl(self.0.as_raw_fd(), operation, fd.as_raw_fd(), event) };
-        if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// From now on, [`wait`](Self::wait) returns `id` for this file.
-    fn add(&self, fd: BorrowedFd<'_>, id: u64, flags: u32) -> io::Result<()> {
-        self.control(EPOLL_CTL_ADD, fd, Some(&mut EpollEvent { events: EPOLLIN_FLAG | flags, u64: id }))
-    }
-
-    fn remove(&self, fd: BorrowedFd<'_>) -> io::Result<()> {
-        self.control(EPOLL_CTL_DEL, fd, None)
-    }
-
-    /// Waits for one of the files.
-    fn wait(&self) -> io::Result<u64> {
-        loop {
-            let mut event = EpollEvent { events: 0, u64: 0 };
-            // SAFETY: there is room for one event.
-            match unsafe { libc::epoll_wait(self.0.as_raw_fd(), &mut event, 1, -1) } {
-                0 => {}
-                -1 => match io::Error::last_os_error() {
-                    error if error.kind() == ErrorKind::Interrupted => {}
-                    error => return Err(error),
-                },
-                _ => return Ok(event.u64),
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,7 +41,7 @@ const STOP: u64 = 0;
 
 /// `DaemonThread`: the thread that waits for the named pipes of all files.
 struct Daemon {
-    epoll: Epoll,
+    poller: Poller,
     /// Dropped to end the thread.
     stop: Mutex<Option<PipeWriter>>,
     /// The other end, which must stay open.
@@ -122,11 +67,11 @@ impl Daemon {
         if let Some(daemon) = *shared {
             return Ok(daemon);
         }
-        let epoll = Epoll::new()?;
+        let poller = Poller::new()?;
         let (reader, writer) = io::pipe()?;
-        epoll.add(reader.as_fd(), STOP, 0)?;
+        poller.add(reader.as_fd(), STOP, When::HasData)?;
         let daemon: &'static Daemon = Box::leak(Box::new(Daemon {
-            epoll,
+            poller,
             stop: Mutex::new(Some(writer)),
             _stopped: reader,
             thread: Mutex::default(),
@@ -154,7 +99,7 @@ impl Daemon {
 
     fn listen(&self) {
         loop {
-            let id = self.epoll.wait().expect("a thread can wait for files");
+            let id = self.poller.wait().expect("a thread can wait for files");
             // When the pipe is closed, there is an event for it too.
             if id == STOP {
                 return;
@@ -175,7 +120,7 @@ impl Daemon {
             live.functions.insert(id, on_change);
             id
         };
-        match self.epoll.add(fd, id, EPOLLET) {
+        match self.poller.add(fd, id, When::NewData) {
             Ok(()) => Ok(id),
             Err(error) => {
                 let on_change = lock(&self.live).functions.remove(&id);
@@ -193,7 +138,7 @@ impl Daemon {
         };
         drop(on_change);
         // The file is closed next, which removes it too.
-        let _ = self.epoll.remove(fd);
+        let _ = self.poller.remove(fd);
     }
 }
 

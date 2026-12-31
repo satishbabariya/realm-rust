@@ -17,3 +17,6 @@ hmac = "0.13"
 libc = "0.2"
 sha1 = "0.11"
 sha2 = "0.11"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(nmdb_locks_in_files)"] }

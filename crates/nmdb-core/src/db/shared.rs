@@ -19,14 +19,10 @@ use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::file::{prealloc, rw_unlock, File, MapBase};
-use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
-use crate::mutex::RobustMutex;
+use crate::process_locks::{Locks, ProcessMutex, SharedPart, LOCK_FILE_VERSION};
 use crate::top_ref_map::TopRefMap;
 
 // --- SharedInfo ---------------------------------------------------------------
-
-/// `g_shared_info_version`
-pub(super) const SHARED_INFO_VERSION: u16 = 14;
 
 /// `DB::SharedInfo`. Fields that are not atomic are protected by the control mutex, or are not
 /// changed after the constructor. More entries of the version list can follow.
@@ -53,14 +49,7 @@ pub(super) struct SharedInfo {
     _filler_1: u8,
     pub(super) history_schema_version: u16,
     _filler_2: u16,
-    pub(super) writemutex: RobustMutex,
-    pub(super) controlmutex: RobustMutex,
-    pub(super) versionlist_mutex: RobustMutex,
-    room_to_write: SharedCondVar,
-    work_to_do: SharedCondVar,
-    daemon_becomes_ready: SharedCondVar,
-    pub(super) new_commit_available: SharedCondVar,
-    pub(super) pick_next_writer: SharedCondVar,
+    pub(super) shared_locks: SharedPart,
     pub(super) next_ticket: AtomicU32,
     pub(super) next_served: AtomicU32,
     /// The position of the page that is being written, plus one, or 0.
@@ -84,8 +73,8 @@ struct Readers {
     data: [Cell<ReadCount>; INIT_READERS_SIZE as usize],
 }
 
-/// The mutexes have another size on other processors.
-#[cfg(target_arch = "x86_64")]
+/// The layout of C++. The mutexes have another size on other processors, and other systems have none in the lock file.
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(nmdb_locks_in_files)))]
 const _: () = {
     assert!(size_of::<SharedInfo>() == 0x6c0);
     assert!(offset_of!(SharedInfo, size_of_mutex) == 1 && offset_of!(SharedInfo, size_of_condvar) == 2);
@@ -95,10 +84,7 @@ const _: () = {
     assert!(offset_of!(SharedInfo, latest_version_number) == 16);
     assert!(offset_of!(SharedInfo, session_initiator_pid) == 24 && offset_of!(SharedInfo, number_of_versions) == 32);
     assert!(offset_of!(SharedInfo, sync_agent_present) == 40 && offset_of!(SharedInfo, history_schema_version) == 44);
-    assert!(offset_of!(SharedInfo, writemutex) == 0x30 && offset_of!(SharedInfo, controlmutex) == 0x58);
-    assert!(offset_of!(SharedInfo, versionlist_mutex) == 0x80 && offset_of!(SharedInfo, room_to_write) == 0xa8);
-    assert!(offset_of!(SharedInfo, work_to_do) == 0xd8 && offset_of!(SharedInfo, daemon_becomes_ready) == 0x108);
-    assert!(offset_of!(SharedInfo, new_commit_available) == 0x138 && offset_of!(SharedInfo, pick_next_writer) == 0x168);
+    assert!(offset_of!(SharedInfo, shared_locks) == 0x30);
     assert!(offset_of!(SharedInfo, next_ticket) == 0x198 && offset_of!(SharedInfo, next_served) == 0x19c);
     assert!(offset_of!(SharedInfo, writing_page_offset) == 0x1a0 && offset_of!(SharedInfo, write_counter) == 0x1a8);
     assert!(offset_of!(SharedInfo, readers) == 0x1b0);
@@ -112,28 +98,19 @@ impl SharedInfo {
     /// # Safety
     /// `this` must be writable, with nothing in use there. The object must stay in place.
     pub(super) unsafe fn construct(this: *mut Self, durability: u16, history_type: i8, history_schema_version: u16) {
-        // SAFETY: same contract. All fields can be zero, and the mutexes and condition variables
+        // SAFETY: same contract. All fields can be zero, and the locks
         // are initialized before their use.
         unsafe {
             this.write_bytes(0, 1);
-            (*this).size_of_mutex = size_of::<RobustMutex>() as u8;
-            (*this).size_of_condvar = size_of::<SharedCondVar>() as u8;
-            (*this).shared_info_version = SHARED_INFO_VERSION;
-            RobustMutex::construct(&raw mut (*this).writemutex); // Throws
-            RobustMutex::construct(&raw mut (*this).controlmutex); // Throws
-            RobustMutex::construct(&raw mut (*this).versionlist_mutex); // Throws
-            SharedCondVar::construct(&raw mut (*this).room_to_write); // Throws
-            SharedCondVar::construct(&raw mut (*this).work_to_do); // Throws
-            SharedCondVar::construct(&raw mut (*this).daemon_becomes_ready); // Throws
-            SharedCondVar::construct(&raw mut (*this).new_commit_available); // Throws
-            SharedCondVar::construct(&raw mut (*this).pick_next_writer); // Throws
+            (*this).size_of_mutex = SharedPart::SIZE_OF_MUTEX as u8;
+            (*this).size_of_condvar = SharedPart::SIZE_OF_CONDVAR as u8;
+            (*this).shared_info_version = LOCK_FILE_VERSION;
+            SharedPart::construct(&raw mut (*this).shared_locks); // Throws
             (*this).readers.newest = AtomicU32::new(NIL);
             VersionList::new(NonNull::new_unchecked(this), INIT_READERS_SIZE).reserve(INIT_READERS_SIZE);
             (*this).durability = durability;
             (*this).history_type = history_type;
             (*this).history_schema_version = history_schema_version;
-            interprocess_condvar_init_shared_part((&raw mut (*this).new_commit_available).cast()); // Throws
-            interprocess_condvar_init_shared_part((&raw mut (*this).pick_next_writer).cast()); // Throws
         }
     }
 
@@ -172,20 +149,6 @@ impl SharedInfo {
     fn size_with(entries: u32) -> usize {
         let more = (entries as usize).wrapping_sub(INIT_READERS_SIZE as usize);
         size_of::<SharedInfo>().wrapping_add(size_of::<ReadCount>().wrapping_mul(more))
-    }
-}
-
-/// `~SharedInfo()` of an object on the heap. One in the lock file is not destroyed.
-impl Drop for SharedInfo {
-    fn drop(&mut self) {
-        self.pick_next_writer.destroy();
-        self.new_commit_available.destroy();
-        self.daemon_becomes_ready.destroy();
-        self.work_to_do.destroy();
-        self.room_to_write.destroy();
-        self.versionlist_mutex.destroy();
-        self.controlmutex.destroy();
-        self.writemutex.destroy();
     }
 }
 
@@ -402,49 +365,79 @@ pub(super) struct CleanedVersions {
 
 /// The memory with the [`SharedInfo`] of a database that is open: the lock file, or an object of this process for a database in
 /// memory. The lock file is locked as long as this exists, so that other processes know that it is in use.
-pub(super) enum Session {
+pub(super) struct Session {
+    memory: SessionMemory,
+    locks: Locks,
+}
+
+enum SessionMemory {
     LockFile { map: MapBase, file: File },
     Heap(Box<SharedInfo>),
 }
 
 impl Session {
-    /// The session of a lock file, of which the first part is in `map`.
+    /// The session of a lock file, of which the first part is in `map`. `directory` is for other files of the database.
     ///
     /// # Safety
     /// `map` must have a whole `SharedInfo` that is initialized, and `file` must have the shared lock.
-    pub(super) unsafe fn of_file(file: File, map: MapBase) -> Arc<Self> {
-        Arc::new(Session::LockFile { map, file })
+    pub(super) unsafe fn of_file(file: File, map: MapBase, directory: &[u8]) -> Result<Arc<Self>, Error> {
+        let memory = SessionMemory::LockFile { map, file };
+        Ok(Arc::new(Session { memory, locks: Locks::of_directory(directory)? }))
     }
 
     /// The session of a database in memory.
     pub(super) fn on_heap(history_type: i8, history_schema_version: u16) -> Arc<Self> {
         let mut info = Box::<SharedInfo>::new_uninit();
         // SAFETY: this constructs the object, which stays in its box.
-        Arc::new(Session::Heap(unsafe {
+        let memory = SessionMemory::Heap(unsafe {
             SharedInfo::construct(info.as_mut_ptr(), super::durability::MEM_ONLY, history_type, history_schema_version); // Throws
             info.assume_init()
-        }))
+        });
+        Arc::new(Session { memory, locks: Locks::of_process() })
+    }
+
+    /// The lock file. `None` for a database in memory.
+    fn file(&self) -> Option<&File> {
+        match &self.memory {
+            SessionMemory::LockFile { file, .. } => Some(file),
+            SessionMemory::Heap(_) => None,
+        }
+    }
+
+    /// `m_writemutex`: for who writes.
+    pub(super) fn write_mutex(&self) -> &ProcessMutex {
+        self.locks.write(&self.shared_locks)
+    }
+
+    /// `m_controlmutex`: for who joins or leaves the session, or changes the newest version.
+    pub(super) fn control_mutex(&self) -> &ProcessMutex {
+        self.locks.control(&self.shared_locks)
+    }
+
+    /// `m_versionlist_mutex`: for the list of versions.
+    fn version_list_mutex(&self) -> &ProcessMutex {
+        self.locks.versions(&self.shared_locks)
     }
 
     pub(super) fn is_in_memory(&self) -> bool {
-        matches!(self, Session::Heap(_))
+        self.file().is_none()
     }
 }
 
 impl core::ops::Deref for Session {
     type Target = SharedInfo;
     fn deref(&self) -> &SharedInfo {
-        match self {
+        match &self.memory {
             // SAFETY: the contract of `of_file`. Other processes change only what are cells and atomics here.
-            Session::LockFile { map, .. } => unsafe { &*map.addr().cast::<SharedInfo>() },
-            Session::Heap(info) => info,
+            SessionMemory::LockFile { map, .. } => unsafe { &*map.addr().cast::<SharedInfo>() },
+            SessionMemory::Heap(info) => info,
         }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Session::LockFile { file, .. } = self {
+        if let Some(file) = self.file() {
             rw_unlock(file);
         }
     }
@@ -498,9 +491,9 @@ impl VersionManager {
     /// `std::make_unique<FileVersionManager>(file, mutex)` or `std::make_unique<InMemoryVersionManager>(info, mutex)`
     pub(super) fn new(session: &Arc<Session>) -> Result<Arc<Self>, Error> {
         let mut mapped = Mapped { map: None, info: NonNull::from(&***session), entries: session.readers.entries.get() };
-        if let Session::LockFile { file, .. } = &**session {
+        if let Some(file) = session.file() {
             // The file grows before the number of entries does, and both need this mutex.
-            let _lock = session.versionlist_mutex.lock(); // Throws
+            let _lock = session.version_list_mutex().lock(); // Throws
             mapped.remap(file, session.readers.entries.get())?;
         }
         let (local_readers, mapped) = (Default::default(), std::sync::Mutex::new(mapped));
@@ -510,7 +503,7 @@ impl VersionManager {
     /// `ensure_reader_mapping(required)`: maps all of the entries if the one at `required` is not in
     /// memory. The caller must have the version list mutex.
     fn ensure_reader_mapping(&self, mapped: &mut Mapped, required: u32) {
-        let Session::LockFile { file, .. } = &*self.session else { return };
+        let Some(file) = self.session.file() else { return };
         let entries = mapped.versions().head().entries.get();
         if required >= mapped.entries && entries > mapped.entries {
             mapped.remap(file, entries).or_throw();
@@ -519,7 +512,7 @@ impl VersionManager {
 
     /// `cleanup_versions(..)`: `VersionList::purge_versions`.
     pub(super) fn cleanup_versions(&self, top_refs: &mut TopRefMap) -> CleanedVersions {
-        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let _lock = self.session.version_list_mutex().lock(); // Throws
         let mut mapped = locked(&self.mapped);
         self.ensure_reader_mapping(&mut mapped, NIL); // Throws
         mapped.versions().purge_versions(top_refs) // Throws
@@ -534,7 +527,7 @@ impl VersionManager {
                 return (reader.version, index);
             }
         }
-        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let _lock = self.session.version_list_mutex().lock(); // Throws
         let mut mapped = locked(&self.mapped);
         let index = mapped.versions().head().newest.load(Ordering::SeqCst);
         self.ensure_reader_mapping(&mut mapped, index); // Throws
@@ -555,7 +548,7 @@ impl VersionManager {
                 return;
             }
         }
-        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let _lock = self.session.version_list_mutex().lock(); // Throws
         let mapped = locked(&self.mapped);
         let entry = mapped.versions().entry(lock.reader_idx as u32);
         let mut count = entry.get();
@@ -590,7 +583,7 @@ impl VersionManager {
             return lock;
         }
         let lock = {
-            let _lock = self.session.versionlist_mutex.lock(); // Throws
+            let _lock = self.session.version_list_mutex().lock(); // Throws
             let mut mapped = locked(&self.mapped);
             let newest = mapped.versions().head().newest.load(Ordering::SeqCst);
             let index = version.map_or(newest, |(_, index)| index);
@@ -628,21 +621,21 @@ impl VersionManager {
 
     /// `init_versioning(top_ref, file_size, initial_version)`
     pub(super) fn init_versioning(&self, top_ref: u64, file_size: u64, version: u64) {
-        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let _lock = self.session.version_list_mutex().lock(); // Throws
         let mapped = locked(&self.mapped);
         mapped.versions().init_versioning(top_ref, file_size, version);
     }
 
     /// `add_version(new_top_ref, new_file_size, new_version)`
     pub(super) fn add_version(&self, top_ref: u64, file_size: u64, version: u64) {
-        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let _lock = self.session.version_list_mutex().lock(); // Throws
         let mut mapped = locked(&self.mapped);
         self.ensure_reader_mapping(&mut mapped, NIL); // Throws
         if mapped.versions().try_allocate_entry(top_ref, file_size, version) {
             return;
         }
         // expand_version_list(). C++ writes behind the object if there is no file.
-        let Session::LockFile { file, .. } = &*self.session else {
+        let Some(file) = self.session.file() else {
             panic!("the version list of a database without a file is full");
         };
         let entries = mapped.versions().head().entries.get().wrapping_add(32);

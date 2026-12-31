@@ -36,7 +36,7 @@ use crate::to_string::format;
 use crate::types::Printable;
 
 /// The number of an error of the operating system.
-fn errno_of(error: &io::Error) -> i32 {
+pub(crate) fn errno_of(error: &io::Error) -> i32 {
     // The standard library finds a few mistakes itself, which the system calls `EINVAL`.
     error.raw_os_error().unwrap_or(libc::EINVAL)
 }
@@ -46,12 +46,12 @@ pub(crate) fn c_str_bytes(path: &[u8]) -> &[u8] {
     &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())]
 }
 
-fn as_path(path: &[u8]) -> &Path {
+pub(crate) fn as_path(path: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(c_str_bytes(path)))
 }
 
 /// Calls the system again after a signal.
-fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
         match call() {
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -437,7 +437,8 @@ pub(crate) fn prealloc(this: &File, size: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// `bool prealloc_if_supported(0, SizeType size)`.
+/// `bool prealloc_if_supported(0, SizeType size)`: false if the system or the file system has no function for it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn prealloc_if_supported(file: &fs::File, size: i64) -> Result<bool, Error> {
     loop {
         // SAFETY: this only passes numbers.
@@ -448,6 +449,10 @@ fn prealloc_if_supported(file: &fs::File, size: i64) -> Result<bool, Error> {
             err => return Err(write_error(c"posix_fallocate() failed: %1", err)),
         }
     }
+}
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn prealloc_if_supported(_: &fs::File, _: i64) -> Result<bool, Error> {
+    Ok(false)
 }
 
 /// `void seek(SizeType position)`.
@@ -464,7 +469,7 @@ pub(crate) fn file_sync(this: &File) -> Result<(), Error> {
 }
 
 /// Writes the file and its size to the disk.
-pub(crate) fn sync_all_of(file: &fs::File) -> Result<(), Error> {
+fn sync_all_of(file: &fs::File) -> Result<(), Error> {
     retry(|| file.sync_all()).map_err(|error| system_error(errno_of(&error), b"fsync() failed"))
 }
 
@@ -475,12 +480,27 @@ pub(crate) fn sync_data(this: &File) -> Result<(), Error> {
 
 /// As [`sync_data`].
 pub(crate) fn sync_data_of(file: &fs::File) -> Result<(), Error> {
+    if cfg!(target_vendor = "apple") {
+        return barrier_of(file);
+    }
     retry(|| file.sync_data()).map_err(|error| system_error(errno_of(&error), b"fdatasync() failed"))
 }
 
-/// `void barrier()`: `sync()` off Apple platforms.
+/// `void barrier()`: what was written before this gets to the disk before what is written after it. On Apple systems, a real sync
+/// takes much longer, so there the last commits before a power failure can be lost, as in C++. The file is whole in any case.
 pub(crate) fn barrier(this: &File) -> Result<(), Error> {
-    file_sync(this)
+    barrier_of(&this.handle(1063))
+}
+
+/// As [`barrier`].
+pub(crate) fn barrier_of(file: &fs::File) -> Result<(), Error> {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: this only passes numbers.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+        return Ok(());
+    }
+    // Some file systems have no barrier.
+    sync_all_of(file)
 }
 
 /// `bool rw_lock(bool exclusive, bool non_blocking)`: false if another has the lock and this must not wait.
@@ -632,7 +652,8 @@ pub(crate) fn get_free_space(path: &[u8]) -> Result<i64, Error> {
         }
         stats.assume_init()
     };
-    Ok(stats.f_bavail.wrapping_mul(stats.f_bsize) as i64)
+    // The types of these fields are not the same on all systems. The number of blocks is for the size `f_frsize`, but C++ uses this one.
+    Ok((stats.f_bavail as u64).wrapping_mul(stats.f_bsize as u64) as i64)
 }
 
 // --- File::MapBase -----------------------------------------------------------------

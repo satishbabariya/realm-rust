@@ -92,7 +92,7 @@ impl Logger {
                 callback(category.name(), level, message) // Throws
             }
             Output::Database { id, base } => {
-                let prefix = format!("DB: {id} Thread {}: ", crate::thread::current_id());
+                let prefix = format!("DB: {id} Thread {}: ", current_thread_id());
                 base.write(category, level, &[prefix.as_bytes(), message].concat()) // Throws
             }
         }
@@ -137,4 +137,10 @@ pub(crate) fn set_default_level(category: LogCategory, level: i32) {
             logger.thresholds[part as usize].store(level, Relaxed);
         }
     }
+}
+
+/// The number of this thread.
+fn current_thread_id() -> String {
+    // The standard library shows the number only as `ThreadId(1)`.
+    format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect()
 }
