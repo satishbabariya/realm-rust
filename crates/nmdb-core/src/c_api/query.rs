@@ -4,13 +4,12 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use std::sync::Arc;
-use core::cell::LazyCell;
 use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 use core::ptr::null;
 
 use super::collection::{put, throw_tsr_mismatch, CollectionHandle};
-use super::conversion::{from_capi, to_capi, RealmValue};
+use super::conversion::{from_capi, to_capi, RawArg, RealmValue};
 use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{QueryContent, QueryHandle, RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
@@ -19,11 +18,11 @@ use crate::error::OrThrow;
 use crate::error_codes::code;
 use crate::obj::{ObjLink, NULL_KEY};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
-use crate::object_store::object_schema::PropertyType;
 use crate::object_store::results::Results;
 use crate::object_store::shared_realm::{Realm, RealmRef, WeakRealmRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
-use crate::parser::driver::{table_query, Arguments, QueryArg};
+use crate::object_store::values::keypath_mapping;
+use crate::parser::driver::{table_query, Arguments};
 use crate::parser::keypath_mapping::KeyPathMapping;
 use crate::query::q::Query;
 use crate::sort_descriptor::DescriptorOrdering;
@@ -61,31 +60,6 @@ fn query_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
 // Parsing
 // ---------------------------------------------------------------------------
 
-/// `populate_keypath_mapping(mapping, realm)` (keypath_helpers.hpp): table
-/// aliases, public property names and the `@links` names of linking-object
-/// properties. Each class's table is looked up once, on first use.
-pub(crate) fn keypath_mapping(realm: &Realm) -> KeyPathMapping {
-    let mut mapping = KeyPathMapping::default();
-    for class in realm.schema().iter() {
-        let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key).table()); // Throws
-        if !class.alias.is_empty() {
-            mapping.add_table(&table, &class.alias);
-        }
-        for property in &class.persisted_properties {
-            if !property.public_name.is_empty() && property.public_name != property.name {
-                mapping.add_property(&table, &property.public_name, &property.name);
-            }
-        }
-        for property in &class.computed_properties {
-            if property.property_type.is(PropertyType::LINKING_OBJECTS) {
-                let native = [&b"@links"[..], &property.object_type[..], &property.link_origin_property_name].join(&b'.');
-                mapping.add_property(&table, &property.name, &native);
-            }
-        }
-    }
-    mapping
-}
-
 /// `parse_and_apply_query(realm, table, query_string, num_args, args)`
 ///
 /// # Safety
@@ -95,13 +69,16 @@ unsafe fn parse_and_apply_query(
     table: TableRef,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Query {
     let mapping = keypath_mapping(realm); // Throws
     let table = table.table();
     // SAFETY: same contract.
-    let (text, args) = unsafe { (bytes_of(query_string), Arguments::from_raw(args, num_args)) }; // Throws
-    table_query(table, text, &args, mapping).or_throw()
+    let (text, args): (_, Vec<_>) = unsafe {
+        let args = (0..num_args).map(|ndx| (*args.add(ndx)).read());
+        (bytes_of(query_string), args.collect()) // Throws
+    };
+    table_query(table, text, &Arguments::Given(&args), mapping).or_throw()
 }
 
 /// `realm_query_parse_for_list/set/results`: what the string says, for the elements of a collection that `existing`
@@ -115,7 +92,7 @@ unsafe fn parse_for(
     table: TableRef,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     // SAFETY: same contract.
     let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
@@ -159,7 +136,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse(
     target_table_key: u32,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         let realm = realm.realm();
@@ -199,7 +176,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_append_query(
     existing_query: &QueryHandle,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         // C++ does not check this, and stops the process.
@@ -223,7 +200,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
     list: &CollectionHandle<List>,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         // SAFETY: same contract.
@@ -243,7 +220,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
     set: &CollectionHandle<Set>,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         // SAFETY: same contract.
@@ -263,7 +240,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_results(
     results: &ResultsHandle,
     query_string: *const c_char,
     num_args: usize,
-    args: *const QueryArg,
+    args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         let query = results.query(); // Throws

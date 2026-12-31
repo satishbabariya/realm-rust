@@ -11,7 +11,7 @@ use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::object::Object as CoreObject;
 use crate::object_store::object_schema::{Property, PropertyType};
-use crate::c_api::conversion::check_value_assignable_in;
+use crate::object_store::values::check_value_assignable_in;
 use crate::object_store::shared_realm::RealmRef;
 use crate::types::Mixed;
 

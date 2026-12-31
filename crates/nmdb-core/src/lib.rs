@@ -20,6 +20,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 // An error that nobody looks at is lost. A merge of two changes can bring one in.
 #![deny(unused_must_use)]
+// Some parts of the engine, such as JSON, are only in the C API yet. A build with it still finds what nothing uses.
+#![cfg_attr(not(feature = "c-api"), allow(dead_code, unused_imports))]
 
 // What a program in Rust has to link. The hybrid has it from CMake.
 #[cfg_attr(target_vendor = "apple", link(name = "c++"))]
@@ -271,7 +273,8 @@ mod object_store {
     mod scheduler;
 }
 pub(crate) mod parser;
-#[cfg(not(test))]
+/// The C API of Realm, for the comparison with C++.
+#[cfg(all(not(test), feature = "c-api"))]
 pub(crate) mod c_api;
 #[cfg(not(test))]
 pub mod api;

@@ -12,14 +12,13 @@ use super::error::{attempt, run, Error, Result};
 use super::object::{Object, ObjectKey, ObjectMut};
 use super::results::Results;
 use super::value::Value;
-use crate::c_api::conversion::to_capi;
-use crate::c_api::query::keypath_mapping;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::results::Results as CoreResults;
 use crate::file::{file_sync, Access, Create, File};
 use crate::group::HistoryPart;
 use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::values::keypath_mapping;
 use crate::parser::driver::{table_query, Arguments, QueryArg};
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{create_object, create_object_with_primary_key, find_primary_key, get_primary_key_column, remove_object};
@@ -78,8 +77,8 @@ impl View {
 
     /// The objects that a query finds. `$0` in the text stands for the first of the arguments, and so on.
     pub fn query(&self, class: &str, text: &str, arguments: &[Value]) -> Result<Results<'_>> {
-        let values: Vec<_> = arguments.iter().map(|value| value.to_mixed().map(|value| to_capi(&value))).collect::<Result<_>>()?;
-        let arguments: Vec<_> = values.iter().map(QueryArg::of).collect();
+        let arguments: Vec<_> =
+            arguments.iter().map(|value| value.to_mixed().map(QueryArg::of)).collect::<Result<_>>()?;
         self.with_table(class, |table| {
             let mapping = keypath_mapping(&self.realm); // Throws
             let query =

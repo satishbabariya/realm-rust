@@ -25,4 +25,5 @@ pub mod object_store;
 pub mod transact_log_handler;
 pub mod shared_realm;
 pub mod thread_safe_reference;
+pub(crate) mod values;
 mod unsupported_schema_change;

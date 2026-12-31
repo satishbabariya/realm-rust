@@ -10,11 +10,12 @@ use crate::error::OrThrow;
 use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
-use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue, RLM_TYPE_STRING};
+use super::conversion::{from_capi, to_capi, RealmValue, RLM_TYPE_STRING};
 use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
+use crate::object_store::values::{check_value_assignable};
 use crate::types::{bytes_at, Mixed};
 use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::path_element::PathElement;

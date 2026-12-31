@@ -12,9 +12,6 @@ use core::mem::MaybeUninit;
 use core::ptr::{null, NonNull};
 
 use super::collection::{catch_resolve_errors, put, throw_tsr_mismatch, CollectionHandle};
-use super::conversion::{RealmLink, 
-    check_value_assignable_in, from_capi, type_mismatch, to_capi, with_class, RealmValue,
-};
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::wrap_err;
@@ -27,6 +24,7 @@ use crate::object_store::object::Object;
 use crate::object_store::results::Results;
 use crate::object_store::shared_realm::RealmRef;
 use crate::object_store::thread_safe_reference::ObjectReference;
+use crate::object_store::values::{check_value_assignable_in, type_mismatch, with_class};
 use crate::table::columns::get_link_target;
 use crate::table::objects::{
     class_name_of, create_object, create_object_with_primary_key, find_primary_key, get_primary_key_column,
@@ -35,6 +33,7 @@ use crate::table::objects::{
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
+use super::conversion::{RealmLink, from_capi, to_capi, RealmValue};
 
 /// The null `ColKey` and `ObjKey`.
 const NULL_COL_KEY: i64 = i64::MAX;
