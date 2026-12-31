@@ -415,7 +415,7 @@ impl Table {
 
 /// `TableKey Table::get_opposite_table_key(ColKey) const`
 pub fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
-    // The object converter asks this for the null key when the target realm lacks a column.
+    // The object converter asks this for the null key when the target database lacks a column.
     // C++ reads past the array then, and throws `NoSuchTable` for what it finds. This gives a key
     // that no table has.
     t.opposite_table.try_get(col_index(col_key)).map_or(u32::MAX, |key| key as u32)

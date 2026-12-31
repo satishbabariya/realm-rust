@@ -17,7 +17,7 @@ use super::collection_notifier::{lock, Callback, NotificationToken, Notifier, No
 use super::deep_change_checker::KeyPathArray;
 use super::object_schema::PropertyType;
 use super::results_notifier::{list_results_notifier, results_notifier};
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::db::{p_bytes, throw_stale_accessor, throw_wrong_transaction_state};
@@ -38,16 +38,16 @@ use crate::types::{data_type, Mixed, ObjLink, TableRef};
 /// `PayloadPolicy::Copy`
 const PAYLOAD_COPY: i32 = 0;
 
-/// The functions change the results behind a `&`. Those of a frozen realm are for all threads, so they have a mutex. All
-/// others are only for the thread of their realm.
+/// The functions change the results behind a `&`. Those of a frozen database are for all threads, so they have a mutex. All
+/// others are only for the thread of their database.
 pub(crate) struct Results {
     state: RefCell<State>,
     mutex: Option<Mutex<()>>,
     collection: Option<CollectionPtr>,
     ordering: DescriptorOrdering,
     table: TableRef,
-    /// Results that are invalid from the start have none. The last field, because dropping a realm calls the user.
-    realm: Option<RealmRef>,
+    /// Results that are invalid from the start have none. The last field, because dropping a database calls the user.
+    database: Option<DatabaseRef>,
 }
 
 /// What changes when the results are found. The fields are dropped in this order.
@@ -130,7 +130,7 @@ impl Clone for Results {
 }
 
 impl Results {
-    fn new(realm: Option<RealmRef>, table: TableRef, collection: Option<CollectionPtr>, ordering: DescriptorOrdering, mode: Mode) -> Self {
+    fn new(database: Option<DatabaseRef>, table: TableRef, collection: Option<CollectionPtr>, ordering: DescriptorOrdering, mode: Mode) -> Self {
         let state = State {
             iterator: None,
             notifier: None,
@@ -140,38 +140,38 @@ impl Results {
             mode,
             is_snapshot: false,
         };
-        let is_frozen = realm.as_ref().is_some_and(|realm| realm.is_frozen());
-        Results { state: RefCell::new(state), mutex: is_frozen.then(Mutex::default), collection, ordering, table, realm }
+        let is_frozen = database.as_ref().is_some_and(|database| database.is_frozen());
+        Results { state: RefCell::new(state), mutex: is_frozen.then(Mutex::default), collection, ordering, table, database }
     }
 
-    /// `Results(realm, table)`
-    pub(crate) fn of_table(realm: &RealmRef, table: TableRef) -> Self {
-        let mut results = Self::new(Some(realm.clone()), table, None, DescriptorOrdering::new(), Mode::Table);
+    /// `Results(database, table)`
+    pub(crate) fn of_table(database: &DatabaseRef, table: TableRef) -> Self {
+        let mut results = Self::new(Some(database.clone()), table, None, DescriptorOrdering::new(), Mode::Table);
         results.state.get_mut().view = TableView::of_table(table); // Throws
         results
     }
 
-    /// `Results(realm, query, ordering)`
-    pub(crate) fn of_query(realm: &RealmRef, query: Query, ordering: DescriptorOrdering) -> Self {
+    /// `Results(database, query, ordering)`
+    pub(crate) fn of_query(database: &DatabaseRef, query: Query, ordering: DescriptorOrdering) -> Self {
         let table = query.table;
-        let mut results = Self::new(Some(realm.clone()), table, None, ordering, Mode::Query);
+        let mut results = Self::new(Some(database.clone()), table, None, ordering, Mode::Query);
         let state = results.state.get_mut();
         state.view = TableView::of_table(table); // Throws
         state.query = query;
         results
     }
 
-    /// `Results(realm, view, ordering)`
-    pub(crate) fn of_view(realm: &RealmRef, view: TableView, ordering: DescriptorOrdering) -> Self {
-        let mut results = Self::new(Some(realm.clone()), view.table_ref(), None, ordering, Mode::View);
+    /// `Results(database, view, ordering)`
+    pub(crate) fn of_view(database: &DatabaseRef, view: TableView, ordering: DescriptorOrdering) -> Self {
+        let mut results = Self::new(Some(database.clone()), view.table_ref(), None, ordering, Mode::View);
         results.state.get_mut().view = view;
         results
     }
 
-    /// `Results(realm, collection, ordering)`
-    pub(crate) fn of_collection(realm: &RealmRef, collection: CollectionPtr, ordering: DescriptorOrdering) -> Self {
+    /// `Results(database, collection, ordering)`
+    pub(crate) fn of_collection(database: &DatabaseRef, collection: CollectionPtr, ordering: DescriptorOrdering) -> Self {
         let table = collection.obj().target_table(collection.col_key()); // Throws
-        Self::new(Some(realm.clone()), table, Some(collection), ordering, Mode::Collection)
+        Self::new(Some(database.clone()), table, Some(collection), ordering, Mode::Collection)
     }
 
     fn copy(&self, state: &State) -> Self {
@@ -190,7 +190,7 @@ impl Results {
             collection: self.collection.clone(),
             ordering: self.ordering.clone(),
             table: self.table,
-            realm: self.realm.clone(),
+            database: self.database.clone(),
         }
     }
 
@@ -203,13 +203,13 @@ impl Results {
         StateGuard { state: self.state.borrow_mut(), _lock }
     }
 
-    /// The realm. Invalid results can have none.
-    pub(crate) fn realm(&self) -> Option<&RealmRef> {
-        self.realm.as_ref()
+    /// The database. Invalid results can have none.
+    pub(crate) fn database(&self) -> Option<&DatabaseRef> {
+        self.database.as_ref()
     }
 
-    fn expect_realm(&self) -> &RealmRef {
-        self.realm.as_ref().expect("valid results have a database")
+    fn expect_database(&self) -> &DatabaseRef {
+        self.database.as_ref().expect("valid results have a database")
     }
 
     pub(crate) fn ordering(&self) -> &DescriptorOrdering {
@@ -231,8 +231,8 @@ impl Results {
     }
 
     pub(crate) fn is_valid(&self) -> bool {
-        if let Some(realm) = &self.realm {
-            realm.verify_thread(); // Throws
+        if let Some(database) = &self.database {
+            database.verify_thread(); // Throws
         }
         if self.table.is_null() {
             self.collection.as_ref().is_none_or(|elements| elements.is_attached())
@@ -242,7 +242,7 @@ impl Results {
     }
 
     pub(crate) fn is_frozen(&self) -> bool {
-        self.realm.as_ref().is_none_or(|realm| realm.is_frozen())
+        self.database.as_ref().is_none_or(|database| database.is_frozen())
     }
 
     fn validate_read(&self) {
@@ -253,7 +253,7 @@ impl Results {
 
     fn validate_write(&self) {
         self.validate_read(); // Throws
-        if !self.realm.as_ref().is_some_and(|realm| realm.is_in_transaction()) {
+        if !self.database.as_ref().is_some_and(|database| database.is_in_transaction()) {
             throw_wrong_transaction_state(b"Must be in a write transaction");
         }
     }
@@ -336,7 +336,7 @@ impl Results {
         }
         if let Some(indices) = state.notifier().and_then(|notifier| notifier.take_list_indices()) {
             state.list_indices = Some(indices);
-            if !self.expect_realm().is_in_transaction() {
+            if !self.expect_database().is_in_transaction() {
                 return;
             }
         }
@@ -497,8 +497,8 @@ impl Results {
         };
         let mut nested = None;
         elements.with_path_element(index_in_collection, &mut |element| {
-            // SAFETY: the collection is one of this realm.
-            nested = Some(unsafe { Collection::nested_in(self.expect_realm(), elements, element) }); // Throws
+            // SAFETY: the collection is one of this database.
+            nested = Some(unsafe { Collection::nested_in(self.expect_database(), elements, element) }); // Throws
         });
         Ok(nested.expect("the function is called"))
     }
@@ -545,7 +545,7 @@ impl Results {
         self.index_of(&if is_null { Mixed::Null } else { Mixed::Link(object.key) }) // Throws
     }
 
-    /// `clear()`: removes the elements from the realm or the collection.
+    /// `clear()`: removes the elements from the database or the collection.
     pub(crate) fn clear(&self) {
         let state = &mut *self.state();
         self.validate_write(); // Throws
@@ -599,7 +599,7 @@ impl Results {
         }
     }
 
-    /// `get_query()`. As in C++, the query does not keep its transaction open. The caller must keep the realm for as long
+    /// `get_query()`. As in C++, the query does not keep its transaction open. The caller must keep the database for as long
     /// as it uses the query.
     pub(crate) fn query(&self) -> Query {
         self.do_get_query(&self.state()) // Throws
@@ -607,10 +607,10 @@ impl Results {
 
     /// The same elements in another order, or fewer of them.
     fn with_ordering(&self, state: &State, ordering: DescriptorOrdering) -> Self {
-        let realm = self.expect_realm();
+        let database = self.expect_database();
         match &self.collection {
-            Some(collection) if state.mode == Mode::Collection => Self::of_collection(realm, collection.clone(), ordering), // Throws
-            _ => Self::of_query(realm, self.do_get_query(state), ordering), // Throws
+            Some(collection) if state.mode == Mode::Collection => Self::of_collection(database, collection.clone(), ordering), // Throws
+            _ => Self::of_query(database, self.do_get_query(state), ordering), // Throws
         }
     }
 
@@ -638,7 +638,7 @@ impl Results {
         let mut query = self.query(); // Throws
         query.and_query(conditions); // Throws
         // The copy matters, as in `Query::and`.
-        Self::of_query(self.expect_realm(), query.clone(), self.ordering.clone()) // Throws
+        Self::of_query(self.expect_database(), query.clone(), self.ordering.clone()) // Throws
     }
 
     /// `snapshot()`
@@ -664,29 +664,29 @@ impl Results {
         snapshot
     }
 
-    /// `freeze(realm)`, or `import_copy_into_realm(realm)`: the same results in another realm.
-    pub(crate) fn freeze(&self, realm: &RealmRef) -> Self {
+    /// `freeze(database)`, or `import_copy_into_database(database)`: the same results in another database.
+    pub(crate) fn freeze(&self, database: &DatabaseRef) -> Self {
         let state = self.state();
         if state.mode == Mode::Empty {
             return self.copy(&state); // Throws
         }
         self.validate_read(); // Throws
-        let transaction = realm.transaction(); // Throws
+        let transaction = database.transaction(); // Throws
         let import_table = || import_table(transaction.group(), self.table_ref()); // Throws
         let ordering = self.ordering.clone(); // Throws
         match state.mode {
-            Mode::Empty | Mode::Table => Self::of_table(realm, import_table()), // Throws
+            Mode::Empty | Mode::Table => Self::of_table(database, import_table()), // Throws
             Mode::Collection => {
                 match import_collection(transaction.group(), self.elements()) {
-                    Some(collection) => Self::of_collection(realm, collection, ordering), // Throws
+                    Some(collection) => Self::of_collection(database, collection, ordering), // Throws
                     // The collection is gone, so there is nothing of the table.
-                    None => Self::of_view(realm, TableView::of_table(import_table()), DescriptorOrdering::new()), // Throws
+                    None => Self::of_view(database, TableView::of_table(import_table()), DescriptorOrdering::new()), // Throws
                 }
             }
-            Mode::Query => Self::of_query(realm, Query::import(&state.query, &transaction, PAYLOAD_COPY).clone(), ordering), // Throws
+            Mode::Query => Self::of_query(database, Query::import(&state.query, &transaction, PAYLOAD_COPY).clone(), ordering), // Throws
             Mode::View => {
                 let view = TableView::import(&state.view, &transaction, PAYLOAD_COPY); // Throws
-                let results = Self::of_view(realm, view, ordering); // Throws
+                let results = Self::of_view(database, view, ordering); // Throws
                 // `evaluate_query_if_needed(false)`
                 results.validate_read(); // Throws
                 results.ensure_up_to_date(&mut results.state(), Evaluate::Snapshot); // Throws
@@ -704,10 +704,10 @@ impl Results {
         if state.notifier.is_some() {
             return Ok(());
         }
-        let realm = self.expect_realm();
+        let database = self.expect_database();
         if for_callback {
-            realm.check_notifications_available()?;
-        } else if !realm.are_notifications_available() {
+            database.check_notifications_available()?;
+        } else if !database.are_notifications_available() {
             return Ok(());
         }
         if state.is_snapshot {
@@ -718,17 +718,17 @@ impl Results {
             return Ok(());
         }
         // No updates in the background that nothing can deliver, or that have nothing to run.
-        if !for_callback && (!realm.can_deliver_notifications() || !state.query.has_table() && self.ordering.is_empty()) {
+        if !for_callback && (!database.can_deliver_notifications() || !state.query.has_table() && self.ordering.is_empty()) {
             return Ok(());
         }
         let notifier: Arc<Notifier> = if self.has_objects(state) {
             let query = self.do_get_query(state); // Throws
-            results_notifier(realm, &query, &self.ordering, self.is_in_table_order(state)) // Throws
+            results_notifier(database, &query, &self.ordering, self.is_in_table_order(state)) // Throws
         } else {
-            list_results_notifier(realm, self.collection.clone()) // Throws
+            list_results_notifier(database, self.collection.clone()) // Throws
         };
         state.notifier = Some(NotifierHandle::new(notifier.clone()));
-        realm.coordinator().register_notifier(notifier); // Throws
+        database.coordinator().register_notifier(notifier); // Throws
         Ok(())
     }
 

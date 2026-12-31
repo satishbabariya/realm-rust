@@ -171,8 +171,8 @@ pub(crate) struct ExternalCommitHelper {
 }
 
 impl ExternalCommitHelper {
-    /// `on_change` is called on another thread when there is a new version of the realm at `path`. The fallback path is for
-    /// the pipe if the file system of the realm has none, and can be empty.
+    /// `on_change` is called on another thread when there is a new version of the database at `path`. The fallback path is for
+    /// the pipe if the file system of the database has none, and can be empty.
     pub(crate) fn new(path: &[u8], fallback_path: &[u8], on_change: OnChange) -> Result<Self, Error> {
         let pipe_path = Self::create_pipe(path, fallback_path)?;
         let open = || -> io::Result<Self> {

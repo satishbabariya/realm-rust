@@ -5,7 +5,7 @@ use std::process::Command;
 
 /// Runs an example with an empty directory. An error that unwinds would end it.
 fn run_with_abort(example: &str) {
-    let directory = std::env::temp_dir().join(format!("realm-abort-{example}-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("nmdb-abort-{example}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     // Another directory for what is built, because the one of this test has the same names, for programs that unwind.
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("abort");

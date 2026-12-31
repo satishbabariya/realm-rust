@@ -9,14 +9,14 @@ use nmdb::{Class, Config, Property, Type};
 let person = Class::new("Person")
     .primary_key("id", Type::Int)
     .property(Property::new("name", Type::String).indexed());
-let mut realm = Config::new("people.realm").class(person).open()?;
+let mut database = Config::new("people.nmdb").class(person).open()?;
 
-realm.write(|tx| {
+database.write(|tx| {
     tx.create_with_key("Person", 1)?.set("name", "Ada")?;
     Ok(())
 })?;
 
-for person in &realm.query("Person", "name BEGINSWITH $0", &["A".into()])? {
+for person in &database.query("Person", "name BEGINSWITH $0", &["A".into()])? {
     println!("{}", person?.get::<&str>("name")?);
 }
 ```
@@ -40,8 +40,8 @@ nmdb = { git = "https://github.com/satishbabariya/nmdb" }
 Cargo also downloads the source of realm-core then, because the repository has it for comparison. The build does not need it. It runs on
 Linux and macOS, and builds for iOS and Android. It needs no C or C++ library but that of the system.
 
-- **Open a realm where you need it,** such as for each request of a server. A realm is for one thread, and opening it takes microseconds
-  if another one has the file open. The file cannot use the space of the version that an open realm shows, so call `refresh` in one that
+- **Open a database where you need it,** such as for each request of a server. A database is for one thread, and opening it takes microseconds
+  if another one has the file open. The file cannot use the space of the version that an open database shows, so call `refresh` in one that
   stays open for long.
 - **A text or a binary value has less than 16 MiB.** Put larger data in several values, or in files of its own.
 

@@ -66,9 +66,9 @@ pub(crate) mod code {
     pub const StaleAccessor: i32 = 2009;
     pub const InvalidatedObject: i32 = 2010;
     pub const ReadOnlyDB: i32 = 2011;
-    pub const DeleteOnOpenRealm: i32 = 2012;
+    pub const DeleteOnOpenDatabase: i32 = 2012;
     pub const MismatchedConfig: i32 = 2013;
-    pub const ClosedRealm: i32 = 2014;
+    pub const ClosedDatabase: i32 = 2014;
     pub const InvalidTableRef: i32 = 2015;
     pub const SchemaValidationFailed: i32 = 2016;
     pub const SchemaMismatch: i32 = 2017;
@@ -232,7 +232,7 @@ pub(crate) fn error_categories(c: i32) -> u32 {
         | TlsHandshakeFailed
         => cat::runtime_error | cat::websocket_error | cat::sync_error,
         DecryptionFailed
-        | DeleteOnOpenRealm
+        | DeleteOnOpenDatabase
         | FileAlreadyExists
         | FileFormatUpgradeRequired
         | FileNotFound
@@ -246,7 +246,7 @@ pub(crate) fn error_categories(c: i32) -> u32 {
         SystemError
         => cat::runtime_error | cat::system_error,
         BrokenPromise
-        | ClosedRealm
+        | ClosedDatabase
         | CrossTableLinkTarget
         | IllegalOperation
         | InvalidSchemaChange

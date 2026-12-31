@@ -116,7 +116,7 @@ impl Error {
             | codes::FileFormatUpgradeRequired
             | codes::IncompatibleHistories
             | codes::IncompatibleLockFile => UnsupportedFile,
-            codes::MismatchedConfig | codes::DeleteOnOpenRealm => AlreadyOpen,
+            codes::MismatchedConfig | codes::DeleteOnOpenDatabase => AlreadyOpen,
             codes::SchemaVersionMismatch
             | codes::SchemaValidationFailed
             | codes::SchemaMismatch
@@ -146,7 +146,7 @@ impl Error {
             | codes::ReadOnlyProperty
             | codes::TopLevelObject
             | codes::NotSupported
-            | codes::ClosedRealm
+            | codes::ClosedDatabase
             | codes::CrossTableLinkTarget
             | codes::WrongThread
             | codes::WrongTransactionState => NotAllowed,

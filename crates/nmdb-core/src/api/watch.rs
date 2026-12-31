@@ -1,4 +1,4 @@
-//! What changed in a realm.
+//! What changed in a database.
 
 use core::marker::PhantomData;
 use core::mem::take;
@@ -13,8 +13,8 @@ use crate::object_store::index_set::IndexSet;
 
 /// Finds what changes in results, a collection or an object, until it is dropped. It is made by the methods `watch`.
 ///
-/// It does not borrow the realm, but the realm stays open as long as it exists. New changes are there after
-/// [`Realm::refresh`](super::Realm::refresh), and at the start of a transaction if another one was there in between.
+/// It does not borrow the database, but the database stays open as long as it exists. New changes are there after
+/// [`Database::refresh`](super::Database::refresh), and at the start of a transaction if another one was there in between.
 /// [`changes`](Self::changes) returns them.
 pub struct Watch<C> {
     /// It is dropped first: then nothing calls the function that adds changes.
@@ -22,7 +22,7 @@ pub struct Watch<C> {
     /// What is watched. The changes are only found as long as this exists.
     _target: Box<dyn core::any::Any>,
     received: Received<C>,
-    /// The target is for the thread of the realm.
+    /// The target is for the thread of the database.
     thread: PhantomData<*const ()>,
 }
 
@@ -45,7 +45,7 @@ impl<C> Watch<C> {
         Ok(Watch { _token: token, _target: Box::new(target), received, thread: PhantomData })
     }
 
-    /// The changes since the last call, the oldest first. There can be several if the realm went to newer versions several times.
+    /// The changes since the last call, the oldest first. There can be several if the database went to newer versions several times.
     ///
     /// The very first element has no changes. It is for the version from which the later changes count, so this is the time to
     /// read everything: another thread may have changed something after the call of `watch`.

@@ -1,5 +1,5 @@
 //! `realm::converters` (object_converter.cpp): copying an object's values
-//! into another object, in the same Realm or another one, with the fewest
+//! into another object, in the same Database or another one, with the fewest
 //! writes. `Obj::handle_multiple_backlinks_during_schema_migration` drives it
 //! through `EmbeddedObjectConverter::track` / `process_pending`; the client
 //! reset code (sync, not built here) calls the rest.
@@ -89,13 +89,13 @@ impl EmbeddedObjectConverter {
     }
 }
 
-/// `std::pair<TableKey, InterRealmObjectConverter>`
+/// `std::pair<TableKey, InterDatabaseObjectConverter>`
 struct ConverterPair<'a> {
     key: u32,
     converter: ObjectConverter<'a>,
 }
 
-/// `util::FlatMap<TableKey, InterRealmObjectConverter>`: a vector in the order of the keys.
+/// `util::FlatMap<TableKey, InterDatabaseObjectConverter>`: a vector in the order of the keys.
 struct ConverterMap<'a>(Vec<ConverterPair<'a>>);
 
 impl<'a> ConverterMap<'a> {
@@ -112,9 +112,9 @@ impl<'a> ConverterMap<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// InterRealmValueConverter
+// InterDatabaseValueConverter
 
-/// `InterRealmValueConverter::ConversionResult`
+/// `InterDatabaseValueConverter::ConversionResult`
 pub struct ConversionResult<'a> {
     converted_value: Mixed<'a>,
     /// The value is a link to `src_embedded_to_check`, which needs a new object in the destination.
@@ -122,7 +122,7 @@ pub struct ConversionResult<'a> {
     src_embedded_to_check: Obj,
 }
 
-/// `InterRealmValueConverter`: copies the values of one column to a column of another table. The
+/// `InterDatabaseValueConverter`: copies the values of one column to a column of another table. The
 /// tables are alive, or their groups still have the accessors.
 #[derive(Clone, Copy)]
 pub struct ValueConverter<'a> {
@@ -268,7 +268,7 @@ impl<'a> ValueConverter<'a> {
         let dst_link_table = self.dst_link_table(); // Throws
         // Throws
         if self.opposite_of_dst == self.opposite_of_src {
-            // The same Realm: the key is the same, if there is such an object.
+            // The same Database: the key is the same, if there is such an object.
             dst_link_table.clusters.get(key).key
         } else if src_link_table.primary_key_col() != COLKEY_NULL {
             get_object_with_primary_key(dst_link_table, get_primary_key(src_link_table, key)).key
@@ -573,9 +573,9 @@ impl Changes {
 }
 
 // ---------------------------------------------------------------------------
-// InterRealmObjectConverter
+// InterDatabaseObjectConverter
 
-/// `InterRealmObjectConverter`: a converter for each column of a table.
+/// `InterDatabaseObjectConverter`: a converter for each column of a table.
 pub struct ObjectConverter<'a> {
     columns_cache: Vec<ValueConverter<'a>>,
 }

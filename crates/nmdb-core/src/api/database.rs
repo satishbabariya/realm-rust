@@ -1,4 +1,4 @@
-//! Realms and transactions.
+//! Databases and transactions.
 
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -17,7 +17,7 @@ use crate::obj::Obj;
 use crate::object_store::results::Results as CoreResults;
 use crate::file::{file_sync, Access, Create, File};
 use crate::group::HistoryPart;
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_database::DatabaseRef;
 use crate::object_store::values::keypath_mapping;
 use crate::parser::driver::{table_query, Arguments, QueryArg};
 use crate::sort_descriptor::DescriptorOrdering;
@@ -30,30 +30,30 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const NULL_OBJ_KEY: i64 = -1;
 
 
-/// What can be read from a realm: one version of it. A [`Realm`], a [`Transaction`] and a [`Frozen`] realm all are this.
+/// What can be read from a database: one version of it. A [`Database`], a [`Transaction`] and a [`Frozen`] database all are this.
 pub struct View {
-    realm: RealmRef,
-    /// The realm is for the thread that opened it.
+    database: DatabaseRef,
+    /// The database is for the thread that opened it.
     thread: PhantomData<*const ()>,
 }
 
 impl View {
-    pub(super) fn new(realm: RealmRef) -> Self {
-        View { realm, thread: PhantomData }
+    pub(super) fn new(database: DatabaseRef) -> Self {
+        View { database, thread: PhantomData }
     }
 
     /// The version of the classes, as [`Config::schema_version`](super::Config::schema_version) set it.
     pub fn schema_version(&self) -> u64 {
-        self.realm.schema_version()
+        self.database.schema_version()
     }
 
     /// The table of a class. Can throw.
     fn table(&self, class: &str) -> Result<TableRef> {
-        let schema = self.realm.schema();
+        let schema = self.database.schema();
         let Some(class) = schema.find(class.as_bytes()) else {
             return Err(Error::new(code::NoSuchTable, format!("The database has no class {class:?}")));
         };
-        Ok(self.realm.transaction().group().table_ref(class.table_key)) // Throws
+        Ok(self.database.transaction().group().table_ref(class.table_key)) // Throws
     }
 
     /// Runs `body` with the table of a class.
@@ -62,17 +62,18 @@ impl View {
     }
 
     fn object(&self, obj: Obj) -> Object<'_> {
-        Object::new(&self.realm, obj)
+        Object::new(&self.database, obj)
     }
 
     /// The names of the classes.
     pub fn classes(&self) -> Vec<String> {
-        self.realm.schema().iter().map(|class| String::from_utf8_lossy(&class.name).into_owned()).collect()
+        self.database.schema().iter().map(|class| String::from_utf8_lossy(&class.name).into_owned()).collect()
     }
 
     /// All objects of a class.
     pub fn all(&self, class: &str) -> Result<Results<'_>> {
-        attempt(|| Ok(Results::new(&self.realm, CoreResults::of_table(&self.realm, self.table(class)?))))? // Throws
+        attempt(|| Ok(Results::new(&self.database, CoreResults::of_table(&self.database, self.table(class)?))))?
+        // Throws
     }
 
     /// The objects that a query finds. `$0` in the text stands for the first of the arguments, and so on.
@@ -80,11 +81,12 @@ impl View {
         let arguments: Vec<_> =
             arguments.iter().map(|value| value.to_mixed().map(QueryArg::of)).collect::<Result<_>>()?;
         self.with_table(class, |table| {
-            let mapping = keypath_mapping(&self.realm); // Throws
+            let mapping = keypath_mapping(&self.database); // Throws
             let query =
                 table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping).map_err(Error::of)?;
             let ordering = query.ordering.as_deref().map_or_else(DescriptorOrdering::default, Clone::clone);
-            Ok(Results::new(&self.realm, CoreResults::of_query(&self.realm, query, ordering))) // Throws
+            Ok(Results::new(&self.database, CoreResults::of_query(&self.database, query, ordering)))
+            // Throws
         })
     }
 
@@ -107,7 +109,7 @@ impl View {
     /// The object with this key, if it still exists.
     pub fn get(&self, key: ObjectKey) -> Result<Option<Object<'_>>> {
         run(|| {
-            let transaction = self.realm.transaction(); // Throws
+            let transaction = self.database.transaction(); // Throws
             let objects = &transaction.group().find_attached_table(key.class)?.clusters;
             Ok(objects.contains(key.key).then(|| self.object(objects.get(key.key))))
             // Throws
@@ -123,13 +125,13 @@ fn primary_key_of(table: &Table, class: &str) -> Result<i64> {
     }
 }
 
-/// An open realm. It shows one version of the data, which only [`write`](Self::write) and [`refresh`](Self::refresh) change.
-pub struct Realm {
+/// An open database. It shows one version of the data, which only [`write`](Self::write) and [`refresh`](Self::refresh) change.
+pub struct Database {
     view: View,
     signal: Arc<Signal>,
 }
 
-impl Deref for Realm {
+impl Deref for Database {
     type Target = View;
 
     fn deref(&self) -> &View {
@@ -137,24 +139,24 @@ impl Deref for Realm {
     }
 }
 
-impl Realm {
-    /// The signal must be the one of the scheduler of the realm.
-    pub(super) fn new(realm: RealmRef, signal: Arc<Signal>) -> Self {
-        Realm { view: View::new(realm), signal }
+impl Database {
+    /// The signal must be the one of the scheduler of the database.
+    pub(super) fn new(database: DatabaseRef, signal: Arc<Signal>) -> Self {
+        Database { view: View::new(database), signal }
     }
 
     /// Waits until another thread or process has written a newer version than this one.
     pub fn changed(&self) -> Changed<'_> {
-        Changed::new(&self.view.realm, &self.signal)
+        Changed::new(&self.view.database, &self.signal)
     }
 
     /// Goes to the newest version. True if there was a newer one.
     pub fn refresh(&mut self) -> Result<bool> {
-        run(|| self.view.realm.refresh())
+        run(|| self.view.database.refresh())
     }
 
-    /// Writes this version of the realm to a new file, which has no free space. It is encrypted with `key`, or not at all: the key of the
-    /// realm does not count. Fails if there is a file at `path`.
+    /// Writes this version of the database to a new file, which has no free space. It is encrypted with `key`, or not at all: the key of the
+    /// database does not count. Fails if there is a file at `path`.
     pub fn write_copy(&self, path: impl AsRef<Path>, key: Option<[u8; 64]>) -> Result<()> {
         let path = path.as_ref();
         let bytes = path.as_os_str().as_bytes();
@@ -164,38 +166,38 @@ impl Realm {
         let mut file = File::new();
         file.open(bytes, Access::ReadWrite, Create::Must).map_err(Error::of)?;
         let written = run(|| {
-            let transaction = self.view.realm.transaction(); // Throws
+            let transaction = self.view.database.transaction(); // Throws
             transaction.group().write_file(&file, key.as_ref(), 0, HistoryPart::All)?;
             file_sync(&file)
         });
         if written.is_err() {
-            // A part of a realm, such as when the disk is full. A second try would fail because of it.
+            // A part of a database, such as when the disk is full. A second try would fail because of it.
             let _ = std::fs::remove_file(path);
         }
         written
     }
 
     /// Makes the file as small as possible, by writing the newest version to a new file that takes its place. False if that is not
-    /// possible now, because another process or thread has the realm open, or because of a [`Frozen`] realm or a
-    /// [`Watch`](super::Watch). The realm is at the newest version after this, as after [`refresh`](Self::refresh).
+    /// possible now, because another process or thread has the database open, or because of a [`Frozen`] database or a
+    /// [`Watch`](super::Watch). The database is at the newest version after this, as after [`refresh`](Self::refresh).
     pub fn compact(&mut self) -> Result<bool> {
         self.refresh()?;
         run(|| {
-            let realm = &self.view.realm;
+            let database = &self.view.database;
             // A `Watch` that was dropped must not count.
-            realm.coordinator().settle_notifiers();
-            let is_done = realm.compact()?;
-            realm.transaction(); // Throws
+            database.coordinator().settle_notifiers();
+            let is_done = database.compact()?;
+            database.transaction(); // Throws
             Ok(is_done)
         })
     }
 
-    /// This version of the realm, for all threads. It never changes.
+    /// This version of the database, for all threads. It never changes.
     pub fn freeze(&self) -> Result<Frozen> {
         run(|| {
-            let realm = self.view.realm.freeze()?;
-            realm.transaction(); // Throws. Nothing begins one in another thread then.
-            Ok(Frozen(View::new(realm)))
+            let database = self.view.database.freeze()?;
+            database.transaction(); // Throws. Nothing begins one in another thread then.
+            Ok(Frozen(View::new(database)))
         })
     }
 
@@ -209,17 +211,17 @@ impl Realm {
 
     /// Starts a transaction. It waits for one of another thread or process.
     pub fn begin(&mut self) -> Result<Transaction<'_>> {
-        run(|| self.view.realm.begin_transaction())?;
-        Ok(Transaction { realm: self })
+        run(|| self.view.database.begin_transaction())?;
+        Ok(Transaction { database: self })
     }
 }
 
-/// A version of a realm that all threads can read at the same time.
+/// A version of a database that all threads can read at the same time.
 ///
 /// The file cannot use the space of data that was deleted later as long as this exists.
 pub struct Frozen(View);
 
-// SAFETY: a realm that is frozen never changes. Its fields that are set later are behind locks, as are those of its transaction and
+// SAFETY: a database that is frozen never changes. Its fields that are set later are behind locks, as are those of its transaction and
 // tables, because the C API lets several threads read it too. The objects and results that a thread gets stay in that thread.
 unsafe impl Send for Frozen {}
 // SAFETY: as above.
@@ -233,7 +235,7 @@ impl Deref for Frozen {
     }
 }
 
-/// The realm during a migration: a transaction that has the new classes. It is saved after the function of
+/// The database during a migration: a transaction that has the new classes. It is saved after the function of
 /// [`Config::migration`](super::Config::migration).
 pub struct Migration<'a>(ManuallyDrop<Transaction<'a>>);
 
@@ -252,17 +254,17 @@ impl DerefMut for Migration<'_> {
 }
 
 impl Migration<'_> {
-    /// Runs `body` with `realm`, which must be in a transaction that ends later.
-    pub(super) fn run<T>(realm: RealmRef, body: impl FnOnce(&mut Migration) -> T) -> T {
-        let mut realm = Realm::new(realm, Arc::default());
+    /// Runs `body` with `database`, which must be in a transaction that ends later.
+    pub(super) fn run<T>(database: DatabaseRef, body: impl FnOnce(&mut Migration) -> T) -> T {
+        let mut database = Database::new(database, Arc::default());
         // Dropping the transaction would cancel it.
-        body(&mut Migration(ManuallyDrop::new(Transaction { realm: &mut realm })))
+        body(&mut Migration(ManuallyDrop::new(Transaction { database: &mut database })))
     }
 
     /// Gives the values of the old property to a new one with the same type.
     pub fn rename_property(&mut self, class: &str, old: &str, new: &str) -> Result<()> {
         attempt(|| {
-            self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes())
+            self.0.database.view.database.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes())
         })?
         .map_err(Error::of)
     }
@@ -270,24 +272,24 @@ impl Migration<'_> {
 
 /// A transaction. Dropping it without [`commit`](Self::commit) takes back all changes.
 pub struct Transaction<'a> {
-    realm: &'a mut Realm,
+    database: &'a mut Database,
 }
 
 impl Deref for Transaction<'_> {
     type Target = View;
 
     fn deref(&self) -> &View {
-        &self.realm.view
+        &self.database.view
     }
 }
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        let realm = &self.realm.view.realm;
-        // There is nobody to tell about an error. The transaction ends with the realm then.
+        let database = &self.database.view.database;
+        // There is nobody to tell about an error. The transaction ends with the database then.
         let _ = attempt(|| {
-            if realm.is_in_transaction() {
-                realm.cancel_transaction(); // Throws
+            if database.is_in_transaction() {
+                database.cancel_transaction(); // Throws
             }
         });
     }
@@ -296,7 +298,7 @@ impl Drop for Transaction<'_> {
 impl Transaction<'_> {
     /// Saves the changes in the file.
     pub fn commit(self) -> Result<()> {
-        run(|| self.realm.view.realm.commit_transaction())
+        run(|| self.database.view.database.commit_transaction())
     }
 
     /// Creates an object of a class without a primary key.
@@ -355,7 +357,7 @@ impl Transaction<'_> {
         let exists = self.get(key)?.is_some();
         if exists {
             attempt(|| {
-                let table = self.realm.view.realm.transaction().group().table_ref(key.class); // Throws
+                let table = self.database.view.database.transaction().group().table_ref(key.class); // Throws
                 remove_object(table.table(), key.key) // Throws
             })?;
         }

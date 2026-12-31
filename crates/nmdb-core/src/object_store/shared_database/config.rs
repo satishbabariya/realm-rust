@@ -1,6 +1,6 @@
-//! `RealmConfig`: how to open a realm. This is an ordinary Rust type.
+//! `DatabaseConfig`: how to open a database. This is an ordinary Rust type.
 //!
-//! It leaves out what nothing can set through the C API: a buffer with the data of the realm, the configurations of the
+//! It leaves out what nothing can set through the C API: a buffer with the data of the database, the configurations of the
 //! sync client and of the audit, and `clear_on_invalid_file`. A backup is always made before the file format changes.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -8,27 +8,28 @@
 
 use std::sync::Arc;
 
-use super::{invalid_encryption_key, RealmRef, MODE_AUTOMATIC, NOT_VERSIONED};
+use super::{invalid_encryption_key, DatabaseRef, MODE_AUTOMATIC, NOT_VERSIONED};
 use crate::error::Error;
 use crate::db::open::needs_file_format_upgrade;
 use crate::object_store::object_schema::Name;
 use crate::object_store::scheduler::Scheduler;
 use crate::object_store::schema::{Schema, SubsetMode};
 
-/// Gets the realm as it was before the migration, the realm that is being migrated, and its schema.
-pub(crate) type MigrationFunction = Arc<dyn Fn(&RealmRef, &RealmRef, &Arc<Schema>) -> Result<(), Error> + Send + Sync>;
-/// Gets a realm whose file is new.
-pub(crate) type InitializationFunction = Arc<dyn Fn(&RealmRef) -> Result<(), Error> + Send + Sync>;
+/// Gets the database as it was before the migration, the database that is being migrated, and its schema.
+pub(crate) type MigrationFunction =
+    Arc<dyn Fn(&DatabaseRef, &DatabaseRef, &Arc<Schema>) -> Result<(), Error> + Send + Sync>;
+/// Gets a database whose file is new.
+pub(crate) type InitializationFunction = Arc<dyn Fn(&DatabaseRef) -> Result<(), Error> + Send + Sync>;
 /// Gets the size of the file and the size of the data in it. Can throw.
 pub(crate) type ShouldCompactFunction = Arc<dyn Fn(usize, usize) -> bool + Send + Sync>;
 
 /// `realm::RealmConfig`
 #[derive(Clone)]
-pub(crate) struct RealmConfig {
+pub(crate) struct DatabaseConfig {
     pub(crate) path: Name,
     /// Empty if the file is not encrypted.
     pub(crate) encryption_key: Vec<u8>,
-    /// The directory for named pipes, if the file system of the realm cannot have them.
+    /// The directory for named pipes, if the file system of the database cannot have them.
     pub(crate) fifo_files_fallback_path: Name,
     pub(crate) in_memory: bool,
     /// A `SchemaMode`.
@@ -49,9 +50,9 @@ pub(crate) struct RealmConfig {
     pub(crate) automatic_change_notifications: bool,
 }
 
-impl Default for RealmConfig {
+impl Default for DatabaseConfig {
     fn default() -> Self {
-        RealmConfig {
+        DatabaseConfig {
             path: Name::default(),
             encryption_key: Vec::new(),
             fifo_files_fallback_path: Name::default(),
@@ -74,7 +75,7 @@ impl Default for RealmConfig {
     }
 }
 
-impl RealmConfig {
+impl DatabaseConfig {
     /// `needs_file_format_upgrade()`
     pub(crate) fn needs_file_format_upgrade(&self) -> Result<bool, Error> {
         needs_file_format_upgrade(&self.path, self.encryption_key()?)

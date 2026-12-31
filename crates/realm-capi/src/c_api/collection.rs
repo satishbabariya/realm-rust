@@ -67,7 +67,7 @@ pub(super) fn from_reference<T: Accessor + Content>(
     wrap_err(|| {
         let reference: Option<&CollectionReference> = reference.and_then(AnyHandle::get);
         let reference = reference.filter(|reference| reference.kind() == T::KIND).unwrap_or_else(|| throw_tsr_mismatch());
-        let collection = reference.resolve(realm.realm()); // Throws
+        let collection = reference.resolve(realm.database()); // Throws
         Some(CollectionHandle::new(collection))
     })
 }
@@ -95,7 +95,7 @@ pub(super) fn resolve_in<T: Accessor + Content>(
     wrap_err(|| {
         let mut found = None;
         catch_resolve_errors(|| {
-            let frozen = Collection::freeze(&from.value, realm.realm()); // Throws
+            let frozen = Collection::freeze(&from.value, realm.database()); // Throws
             if frozen.is_valid() {
                 found = Some(CollectionHandle::new(frozen));
             }

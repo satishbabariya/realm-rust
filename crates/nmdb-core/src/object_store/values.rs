@@ -5,7 +5,7 @@ use core::cell::LazyCell;
 
 use super::collection::Collection;
 use super::object_schema::{ObjectSchema, PropertyType};
-use super::shared_realm::Realm;
+use super::shared_database::Database;
 use crate::db::p_bytes;
 use crate::error::Error;
 use crate::error_codes::code;
@@ -22,16 +22,16 @@ const COL_TYPE_MASK: i64 = 0x3f;
 const COL_TYPE_MIXED: i32 = 6;
 const COL_TYPE_LINK: i32 = 12;
 
-/// `schema_for_table(realm, key)`: calls `read` with the class of this table. Fails if there is none.
-pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSchema) -> R) -> Result<R, Error> {
-    let _ = realm.transaction().group().table_ref(key); // Throws
-    let schema = realm.schema();
+/// `schema_for_table(database, key)`: calls `read` with the class of this table. Fails if there is none.
+pub(crate) fn with_class<R>(database: &Database, key: u32, read: impl FnOnce(&ObjectSchema) -> R) -> Result<R, Error> {
+    let _ = database.transaction().group().table_ref(key); // Throws
+    let schema = database.schema();
     schema.find_table(key).map(read).ok_or_else(crate::group::no_such_table)
 }
 
 /// An error about a property. The format has the names of the class and the property.
-fn property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> Error {
-    let class = match with_class(realm, table.key(), |class| class.name.to_vec()) {
+fn property_error(database: &Database, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> Error {
+    let class = match with_class(database, table.key(), |class| class.name.to_vec()) {
         Ok(name) => name,
         Err(error) => return error,
     };
@@ -39,10 +39,10 @@ fn property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &co
     error_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 
-/// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
+/// `void report_type_mismatch(const SharedDatabase&, const Table&, ColKey)` (util.hpp:48)
 #[cold]
-pub(crate) fn type_mismatch(realm: &Realm, table: &Table, col: i64) -> Error {
-    property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
+pub(crate) fn type_mismatch(database: &Database, table: &Table, col: i64) -> Error {
+    property_error(database, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
 }
 
 /// Why a column cannot have a value.
@@ -69,52 +69,57 @@ fn find_mismatch(table: &Table, col: i64, val: &Mixed) -> Option<Mismatch> {
     (!is_type_ok).then_some(Mismatch::Type)
 }
 
-/// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): fails if the column cannot
+/// `check_value_assignable(const SharedDatabase&, const Table&, ColKey, Mixed)` (util.hpp:57): fails if the column cannot
 /// have the value.
-pub(crate) fn check_value_assignable_in(realm: &Realm, table: &Table, col: i64, val: &Mixed) -> Result<(), Error> {
+pub(crate) fn check_value_assignable_in(
+    database: &Database,
+    table: &Table,
+    col: i64,
+    val: &Mixed,
+) -> Result<(), Error> {
     match find_mismatch(table, col, val) {
         None => Ok(()),
-        Some(Mismatch::Type) => Err(type_mismatch(realm, table, col)), // Throws
+        Some(Mismatch::Type) => Err(type_mismatch(database, table, col)), // Throws
         Some(Mismatch::NotNullable) => {
             let format = c"Invalid null value for non-nullable property '%1.%2'.";
-            Err(property_error(realm, table, col, code::PropertyNotNullable, format))
+            Err(property_error(database, table, col, code::PropertyNotNullable, format))
             // Throws
         }
     }
 }
 
-/// Calls the function with the realm, the table and the column of a collection.
-fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, &Table, i64) -> R) -> R {
+/// Calls the function with the database, the table and the column of a collection.
+fn with_column<R>(collection: &Collection, f: impl FnOnce(&Database, &Table, i64) -> R) -> R {
     let table = collection.parent_table_key(); // Throws
-    let realm = collection.realm();
-    let table = realm.transaction().group().table_ref(table); // Throws
+    let database = collection.database();
+    let table = database.transaction().group().table_ref(table); // Throws
     let table = table.table();
-    f(realm, table, collection.parent_column_key()) // Throws
+    f(database, table, collection.parent_column_key()) // Throws
 }
 
 /// `check_value_assignable(const object_store::Collection&, Mixed)`: fails if the collection cannot have this value.
 pub(crate) fn check_value_assignable(collection: &Collection, val: &Mixed) -> Result<(), Error> {
-    with_column(collection, |realm, table, col| check_value_assignable_in(realm, table, col, val))
+    with_column(collection, |database, table, col| check_value_assignable_in(database, table, col, val))
 }
 
 /// Whether the collection can have this value.
 pub(crate) fn is_value_assignable(collection: &Collection, val: &Mixed) -> Result<bool, Error> {
-    with_column(collection, |realm, table, col| {
+    with_column(collection, |database, table, col| {
         let is_assignable = find_mismatch(table, col, val).is_none(); // Throws
         if !is_assignable {
-            with_class(realm, collection.parent_table_key(), |_| ())?; // Fails if the schema does not have the class
+            with_class(database, collection.parent_table_key(), |_| ())?; // Fails if the schema does not have the class
         }
         Ok(is_assignable)
     })
 }
 
-/// `populate_keypath_mapping(mapping, realm)` (keypath_helpers.hpp): table
+/// `populate_keypath_mapping(mapping, database)` (keypath_helpers.hpp): table
 /// aliases, public property names and the `@links` names of linking-object
 /// properties. Each class's table is looked up once, on first use.
-pub(crate) fn keypath_mapping(realm: &Realm) -> KeyPathMapping {
+pub(crate) fn keypath_mapping(database: &Database) -> KeyPathMapping {
     let mut mapping = KeyPathMapping::default();
-    for class in realm.schema().iter() {
-        let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key).table()); // Throws
+    for class in database.schema().iter() {
+        let table = LazyCell::new(|| database.transaction().group().table_ref(class.table_key).table()); // Throws
         if !class.alias.is_empty() {
             mapping.add_table(&table, &class.alias);
         }

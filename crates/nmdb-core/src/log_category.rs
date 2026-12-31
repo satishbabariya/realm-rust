@@ -20,7 +20,7 @@ pub(crate) mod level {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(usize)]
 pub(crate) enum LogCategory {
-    Realm,
+    Database,
     Storage,
     Transaction,
     Query,
@@ -45,7 +45,7 @@ impl LogCategory {
 
     /// All of them, in the order of their names.
     pub(crate) const ALL: [Self; Self::COUNT] = [
-        Self::Realm,
+        Self::Database,
         Self::App,
         Self::Sdk,
         Self::Storage,
@@ -65,7 +65,7 @@ impl LogCategory {
     /// The name, which starts with that of the category that this is a part of.
     pub(crate) const fn name(self) -> &'static CStr {
         match self {
-            Self::Realm => c_text!("nmdb"),
+            Self::Database => c_text!("nmdb"),
             Self::Storage => c_text!("nmdb.Storage"),
             Self::Transaction => c_text!("nmdb.Storage.Transaction"),
             Self::Query => c_text!("nmdb.Storage.Query"),
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn a_category_contains_its_parts() {
-        assert_eq!(LogCategory::Realm.parts().count(), LogCategory::COUNT);
+        assert_eq!(LogCategory::Database.parts().count(), LogCategory::COUNT);
         let parts: Vec<_> = LogCategory::Client.parts().collect();
         use LogCategory::{Changeset, Client, Network, Reset, Session};
         assert_eq!(parts, [Client, Changeset, Network, Reset, Session]);

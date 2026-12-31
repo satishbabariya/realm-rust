@@ -8494,3 +8494,13 @@ that the code compiles for iOS and Android. The comparison with C++ still runs o
 **`make hybrid` could link an old library.** CMake remembers the path of the Rust library. When the crate got another name, the old file was
 still in `target/`, and a build folder from before linked that again. Every guard passed, because the old library was a good one. The other
 checks (`api-check`, `crash-check`) and CI were not affected. Now `make hybrid` compares the path that CMake has.
+
+## No name of Realm in the engine
+
+The type `Realm` of the API is `Database`, and so are the names inside: `RealmRef` is `DatabaseRef`, `RealmCoordinator` is `Coordinator`,
+`object_store/shared_realm.rs` is `shared_database.rs`. Sections above have the old names. The database of the storage layer is still `Db`, and one
+`Database` is what one thread sees of it.
+
+What stays in the engine: comments that name a file, type or macro of realm-core (the license asks for the origin), the constants of
+`abi/layout.rs`, which are compared with C++, and the names that other programs see (section "The C API is a crate of its own"). Examples
+and tests call a file `.nmdb` now. The engine does not look at the name.

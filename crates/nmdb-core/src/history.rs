@@ -23,7 +23,7 @@ use crate::types::NodeRef;
 
 pub(crate) const SCHEMA_VERSION: i32 = 1;
 
-/// `InRealmHistory`. Its changesets are those of the versions from `base_version` on.
+/// `InDatabaseHistory`. Its changesets are those of the versions from `base_version` on.
 pub(crate) struct History {
     /// Null or the group of the transaction, which is valid while the history is in use.
     group: Cell<*const Group>,

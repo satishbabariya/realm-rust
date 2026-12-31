@@ -1,4 +1,4 @@
-//! The notes in the realm file.
+//! The notes in the database file.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -88,12 +88,12 @@ fn not_deleted(filter: &Filter) -> &'static str {
 }
 
 /// The notes of a filter, pinned ones first and then the last changed ones.
-pub fn list(realm: &View, filter: &Filter) -> Result<Vec<Summary>> {
-    find(realm, filter)?.iter().map(|note| summary(&note?)).collect()
+pub fn list(database: &View, filter: &Filter) -> Result<Vec<Summary>> {
+    find(database, filter)?.iter().map(|note| summary(&note?)).collect()
 }
 
 /// The results for [`list`], which can also be watched.
-pub fn find<'r>(realm: &'r View, filter: &Filter) -> Result<nmdb::Results<'r>> {
+pub fn find<'r>(database: &'r View, filter: &Filter) -> Result<nmdb::Results<'r>> {
     let mut query = not_deleted(filter).to_string();
     let mut arguments: Vec<Value> = Vec::new();
     if !filter.words.trim().is_empty() {
@@ -105,7 +105,7 @@ pub fn find<'r>(realm: &'r View, filter: &Filter) -> Result<nmdb::Results<'r>> {
         arguments.push(tag.into());
     }
     query += " SORT(pinned DESC, changed DESC, id DESC)";
-    realm.query("Note", &query, &arguments)
+    database.query("Note", &query, &arguments)
 }
 
 fn summary(note: &Object) -> Result<Summary> {
@@ -120,8 +120,8 @@ fn summary(note: &Object) -> Result<Summary> {
     })
 }
 
-pub fn note(realm: &View, id: i64) -> Result<Option<Note>> {
-    let Some(note) = realm.find("Note", id)? else { return Ok(None) };
+pub fn note(database: &View, id: i64) -> Result<Option<Note>> {
+    let Some(note) = database.find("Note", id)? else { return Ok(None) };
     let title = |note: Result<Object>| -> Result<(i64, String)> {
         let note = note?;
         Ok((note.get("id")?, note.get("title")?))
@@ -135,7 +135,11 @@ pub fn note(realm: &View, id: i64) -> Result<Option<Note>> {
         created: note.get("created")?,
         is_in_trash: note.get::<Option<SystemTime>>("deleted")?.is_some(),
         links: note.list("links")?.objects().map(title).collect::<Result<_>>()?,
-        linked_from: realm.query("Note", "links == $0 SORT(id ASC)", &[note.key().into()])?.iter().map(title).collect::<Result<_>>()?,
+        linked_from: database
+            .query("Note", "links == $0 SORT(id ASC)", &[note.key().into()])?
+            .iter()
+            .map(title)
+            .collect::<Result<_>>()?,
         attachments: note
             .list("attachments")?
             .objects()
@@ -149,11 +153,11 @@ pub fn note(realm: &View, id: i64) -> Result<Option<Note>> {
 }
 
 /// The tags that notes have, with the number of notes.
-pub fn tags(realm: &View) -> Result<Vec<(String, usize)>> {
+pub fn tags(database: &View) -> Result<Vec<(String, usize)>> {
     let mut tags = Vec::new();
-    for tag in &realm.query("Tag", "TRUEPREDICATE SORT(name ASC)", &[])? {
+    for tag in &database.query("Tag", "TRUEPREDICATE SORT(name ASC)", &[])? {
         let name: String = tag?.get("name")?;
-        let count = find(realm, &Filter { tag: Some(&name), ..Filter::default() })?.len()?;
+        let count = find(database, &Filter { tag: Some(&name), ..Filter::default() })?.len()?;
         if count > 0 {
             tags.push((name, count));
         }
@@ -161,8 +165,8 @@ pub fn tags(realm: &View) -> Result<Vec<(String, usize)>> {
     Ok(tags)
 }
 
-pub fn attachment<'r>(realm: &'r View, id: i64, name: &str) -> Result<Option<&'r [u8]>> {
-    let Some(note) = realm.find("Note", id)? else { return Ok(None) };
+pub fn attachment<'r>(database: &'r View, id: i64, name: &str) -> Result<Option<&'r [u8]>> {
+    let Some(note) = database.find("Note", id)? else { return Ok(None) };
     for file in note.list("attachments")?.objects() {
         let file = file?;
         if file.get::<&str>("name")? == name {

@@ -21,7 +21,7 @@ impl Notes {
 
     fn command(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_notes"));
-        command.args(arguments).env("NOTES_FILE", self.0.join("notes.realm")).current_dir(&self.0).stdin(Stdio::null());
+        command.args(arguments).env("NOTES_FILE", self.0.join("notes.nmdb")).current_dir(&self.0).stdin(Stdio::null());
         command
     }
 
@@ -108,8 +108,8 @@ fn everyday_use() {
     notes.run(&["delete", "1"]);
     assert_eq!((notes.titles(&[]).len(), notes.titles(&["--trash"]).len()), (2, 1));
     assert_eq!(notes.run(&["tags"]), "     1  work\n");
-    notes.run(&["backup", "backup.realm"]);
-    assert!(notes.fails(&["backup", "backup.realm"]).contains("exists"));
+    notes.run(&["backup", "backup.nmdb"]);
+    assert!(notes.fails(&["backup", "backup.nmdb"]).contains("exists"));
     assert_eq!(notes.run(&["empty-trash"]), "Deleted 1 notes.\n");
     assert_eq!(notes.run(&["empty-trash"]), "Deleted 0 notes.\n");
     assert!(notes.fails(&["show", "1"]).contains("no note 1"));
@@ -129,12 +129,12 @@ fn everyday_use() {
     notes.run(&["attach", "2", "data"]);
     assert_eq!(notes.run(&["show", "2"]).matches("File data (3 bytes)").count(), 1);
     // Never over a file that exists, such as that of the notes.
-    assert!(notes.fails(&["export", "notes.realm"]).contains("exists"));
-    assert!(notes.fails(&["extract", "2", "data", "notes.realm"]).contains("exists"));
+    assert!(notes.fails(&["export", "notes.nmdb"]).contains("exists"));
+    assert!(notes.fails(&["extract", "2", "data", "notes.nmdb"]).contains("exists"));
     assert!(notes.fails(&["show", "2", "--trash"]).contains("no option"));
     assert!(!notes.run(&["show", "2"]).contains("Link from"));
-    notes.run(&["--file", "backup.realm", "restore", "1"]);
-    assert!(notes.run(&["--file", "backup.realm", "show", "1"]).contains("File data (4 bytes)"));
+    notes.run(&["--file", "backup.nmdb", "restore", "1"]);
+    assert!(notes.run(&["--file", "backup.nmdb", "show", "1"]).contains("File data (4 bytes)"));
 
     assert!(notes.run(&["compact"]).starts_with("The file had "));
     notes.run(&["edit", "3", "--title", "Size"]);
@@ -142,7 +142,7 @@ fn everyday_use() {
     assert!(notes.run(&["export", "-"]).contains("\"body\":\"crème brûlée\""));
     notes.fails(&["edit", "9", "--title", "Size"]);
     notes.fails(&["link", "3", "9"]);
-    std::fs::write(notes.0.join("text"), "not a realm").unwrap();
+    std::fs::write(notes.0.join("text"), "not a database").unwrap();
     assert!(notes.fails(&["--file", "text", "list"]).contains("text does not open"));
 }
 
@@ -156,8 +156,8 @@ fn a_file_of_version_1() -> Result<(), Error> {
         .property(Property::new("body", Type::String))
         .property(Property::new("tags", Type::String))
         .property(Property::new("changed", Type::Timestamp));
-    let mut realm = Config::new(notes.0.join("notes.realm")).class(class).schema_version(1).open()?;
-    realm.write(|tx| {
+    let mut database = Config::new(notes.0.join("notes.nmdb")).class(class).schema_version(1).open()?;
+    database.write(|tx| {
         for id in 1..=100 {
             let mut note = tx.create_with_key("Note", id)?;
             note.set("title", &format!("Note {id}"))?.set("body", "an old text")?.set("changed", SystemTime::UNIX_EPOCH)?;
@@ -165,7 +165,7 @@ fn a_file_of_version_1() -> Result<(), Error> {
         }
         Ok::<_, Error>(())
     })?;
-    drop(realm);
+    drop(database);
 
     // Several programs find the old file at the same time. Only one of them changes it.
     let programs: Vec<_> = (0..4).map(|_| notes.command(&["list", "old", "--tag", "garden"]).stdout(Stdio::piped()).spawn().unwrap()).collect();

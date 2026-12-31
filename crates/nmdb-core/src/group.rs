@@ -1,4 +1,4 @@
-//! Port of `realm/group.cpp`: `Group`, the root of the nodes of a Realm. It has the names and the refs of
+//! Port of `realm/group.cpp`: `Group`, the root of the nodes of a Database. It has the names and the refs of
 //! the tables, and the accessors of the tables that are in use.
 //!
 //! The assertions are those of a release build. `verify()` is empty.

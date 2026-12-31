@@ -4,7 +4,7 @@
 
 use std::sync::{PoisonError, RwLock};
 
-/// Like a `Cell`, for values that are cheap to clone. Several threads can read it at the same time, which realms that
+/// Like a `Cell`, for values that are cheap to clone. Several threads can read it at the same time, which databases that
 /// never change need: other threads use them too.
 #[derive(Default)]
 pub(crate) struct SharedCell<T>(RwLock<T>);

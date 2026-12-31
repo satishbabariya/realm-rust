@@ -184,7 +184,7 @@ pub(crate) extern "C-unwind" fn realm_list_insert_embedded(list: &ListHandle, in
     wrap_err(|| {
         let obj = list.value.insert_embedded(index).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
-        Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(list.value.database(), obj) }) // Throws
     })
 }
 
@@ -195,7 +195,7 @@ pub(crate) extern "C-unwind" fn realm_list_set_embedded(list: &ListHandle, index
         list.value.verify_attached(); // Throws
         let obj = list.value.set_embedded(index).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
-        Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(list.value.database(), obj) }) // Throws
     })
 }
 
@@ -205,7 +205,7 @@ pub(crate) extern "C-unwind" fn realm_list_get_linked_object(list: &ListHandle, 
     wrap_err(|| {
         list.value.verify_attached(); // Throws
         // SAFETY: the object is one of this realm.
-        let handle = |obj| unsafe { ObjectHandle::for_object(list.value.realm(), obj) }; // Throws
+        let handle = |obj| unsafe { ObjectHandle::for_object(list.value.database(), obj) }; // Throws
         list.value.object(index).or_throw().map(handle) // Throws
     })
 }

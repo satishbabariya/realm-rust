@@ -32,8 +32,8 @@ fn main() {
     drop(config(path("secret")).encryption_key(key).open().unwrap());
     let plain = fs::read(path("plain")).unwrap();
 
-    refuse("a missing directory", &config(path("missing/realm")), "parent directory does not exist");
-    refuse("a file as the directory", &config(path("plain/realm")), "not a directory");
+    refuse("a missing directory", &config(path("missing/database")), "parent directory does not exist");
+    refuse("a file as the directory", &config(path("plain/database")), "not a directory");
     fs::create_dir(path("directory")).unwrap();
     refuse("a directory", &config(path("directory")), "Is a directory");
 
@@ -42,7 +42,7 @@ fn main() {
     refuse("a key for a plain file", &config(path("plain")).encryption_key(key), "unencrypted file with encryption key");
     refuse("a key for a file in memory", &config(path("memory")).in_memory().encryption_key(key), "not supported");
 
-    fs::write(path("text"), "This is not a realm. ".repeat(80)).unwrap();
+    fs::write(path("text"), "This is not a database. ".repeat(80)).unwrap();
     refuse("a text", &config(path("text")), "invalid mnemonic");
     fs::write(path("odd"), "text").unwrap();
     refuse("a short text", &config(path("odd")), "too small");
@@ -60,7 +60,11 @@ fn main() {
     refuse("a file of a later version", &config(path("future")), "unsupported version");
 
     let open = config(path("plain")).open().unwrap();
-    refuse("other settings than another realm", &config(path("plain")).encryption_key(key), "different encryption key");
+    refuse(
+        "other settings than another database",
+        &config(path("plain")).encryption_key(key),
+        "different encryption key",
+    );
     refuse("another version", &config(path("plain")).schema_version(9), "different schema version");
     drop(open);
     config(path("plain")).open().unwrap();

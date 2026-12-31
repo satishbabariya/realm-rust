@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;
 
-use nmdb::{Class, Config, Property, Realm, Type};
+use nmdb::{Class, Config, Database, Property, Type};
 
 /// The largest file that the program can write here, in blocks of 512 bytes. More is an error, as when the disk is full.
 const LIMIT: usize = 4096;
@@ -19,8 +19,8 @@ fn refuse<T>(what: &str, result: Result<T, nmdb::Error>) {
     }
 }
 
-fn add_notes(realm: &mut Realm, count: usize, len: usize) -> nmdb::Result<()> {
-    realm.write(|transaction| {
+fn add_notes(database: &mut Database, count: usize, len: usize) -> nmdb::Result<()> {
+    database.write(|transaction| {
         for _ in 0..count {
             transaction.create("Note")?.set("text", "x".repeat(len).as_str())?;
         }
@@ -28,11 +28,11 @@ fn add_notes(realm: &mut Realm, count: usize, len: usize) -> nmdb::Result<()> {
     })
 }
 
-/// How many notes there are, for this realm and for one that opens the file anew.
-fn check(realm: &mut Realm, config: &Config, expected: usize) {
-    assert_eq!(realm.all("Note").unwrap().len().unwrap(), expected);
-    add_notes(realm, 1, 1).unwrap();
-    realm.refresh().unwrap();
+/// How many notes there are, for this database and for one that opens the file anew.
+fn check(database: &mut Database, config: &Config, expected: usize) {
+    assert_eq!(database.all("Note").unwrap().len().unwrap(), expected);
+    add_notes(database, 1, 1).unwrap();
+    database.refresh().unwrap();
     assert_eq!(config.open().unwrap().all("Note").unwrap().len().unwrap(), expected + 1);
 }
 
@@ -42,36 +42,36 @@ fn save(directory: &std::path::Path, key: Option<[u8; 64]>) -> Result<(), Box<dy
     if let Some(key) = key {
         config = config.encryption_key(key);
     }
-    let mut realm = config.open()?;
-    add_notes(&mut realm, 10, 100_000)?;
+    let mut database = config.open()?;
+    add_notes(&mut database, 10, 100_000)?;
 
-    refuse("a transaction", add_notes(&mut realm, 30, 100_000));
-    check(&mut realm, &config, 10);
-    refuse("a large value", add_notes(&mut realm, 1, 4_000_000));
-    check(&mut realm, &config, 11);
+    refuse("a transaction", add_notes(&mut database, 30, 100_000));
+    check(&mut database, &config, 10);
+    refuse("a large value", add_notes(&mut database, 1, 4_000_000));
+    check(&mut database, &config, 11);
     {
-        let mut transaction = realm.begin()?;
+        let mut transaction = database.begin()?;
         for _ in 0..30 {
             transaction.create("Note")?.set("text", "x".repeat(100_000).as_str())?;
         }
         refuse("a commit", transaction.commit());
     }
-    check(&mut realm, &config, 12);
+    check(&mut database, &config, 12);
     Ok(())
 }
 
-/// A copy and a smaller file need space too. This realm is larger than what the program can write.
+/// A copy and a smaller file need space too. This database is larger than what the program can write.
 fn copy(directory: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let config =
         Config::new(directory.join("large")).class(Class::new("Note").property(Property::new("text", Type::String)));
-    let mut realm = config.open()?;
-    refuse("a copy", realm.write_copy(directory.join("copy"), None));
+    let mut database = config.open()?;
+    refuse("a copy", database.write_copy(directory.join("copy"), None));
     assert!(!directory.join("copy").exists());
-    refuse("an encrypted copy", realm.write_copy(directory.join("copy"), Some([7; 64])));
-    refuse("a smaller file", realm.compact());
-    assert_eq!(realm.all("Note")?.len()?, 40);
-    refuse("a transaction in a large file", add_notes(&mut realm, 30, 100_000));
-    assert_eq!(realm.all("Note")?.len()?, 40);
+    refuse("an encrypted copy", database.write_copy(directory.join("copy"), Some([7; 64])));
+    refuse("a smaller file", database.compact());
+    assert_eq!(database.all("Note")?.len()?, 40);
+    refuse("a transaction in a large file", add_notes(&mut database, 30, 100_000));
+    assert_eq!(database.all("Note")?.len()?, 40);
     Ok(())
 }
 

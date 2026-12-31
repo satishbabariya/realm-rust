@@ -33,7 +33,7 @@ const EMPTY_FILE_SIZE: usize = size_of::<Header>();
 /// `Replication::HistoryType`
 mod history {
     pub(super) const NONE: i32 = 0;
-    pub(super) const IN_REALM: i32 = 2;
+    pub(super) const IN_FILE: i32 = 2;
     pub(super) const SYNC_CLIENT: i32 = 3;
     pub(super) const SYNC_SERVER: i32 = 4;
 }
@@ -438,18 +438,18 @@ impl Opening<'_> {
     fn check_history(&self, stored_type: i32) -> Result<(), Error> {
         let has_data = self.top_ref != 0;
         let mismatch = match self.history_type {
-            history::NONE if stored_type != history::NONE => {
-                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened with replication disabled."))
-            }
-            history::IN_REALM if !matches!(stored_type, history::NONE | history::IN_REALM) => {
-                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened in local history mode."))
-            }
-            history::SYNC_CLIENT if stored_type != history::SYNC_CLIENT && has_data => Some(
-                c_text!("Database file at path '%1' has history type '%2', but is being opened in synchronized history mode."),
-            ),
-            history::SYNC_SERVER if stored_type != history::SYNC_SERVER && has_data => {
-                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened in server history mode."))
-            }
+            history::NONE if stored_type != history::NONE => Some(c_text!(
+                "Database file at path '%1' has history type '%2', but is being opened with replication disabled."
+            )),
+            history::IN_FILE if !matches!(stored_type, history::NONE | history::IN_FILE) => Some(c_text!(
+                "Database file at path '%1' has history type '%2', but is being opened in local history mode."
+            )),
+            history::SYNC_CLIENT if stored_type != history::SYNC_CLIENT && has_data => Some(c_text!(
+                "Database file at path '%1' has history type '%2', but is being opened in synchronized history mode."
+            )),
+            history::SYNC_SERVER if stored_type != history::SYNC_SERVER && has_data => Some(c_text!(
+                "Database file at path '%1' has history type '%2', but is being opened in server history mode."
+            )),
             _ => None,
         };
         if let Some(fmt) = mismatch {

@@ -19,7 +19,7 @@ use crate::error_codes::code;
 use crate::obj::{ObjLink, NULL_KEY};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::results::Results;
-use crate::object_store::shared_realm::{Realm, RealmRef, WeakRealmRef};
+use crate::object_store::shared_database::{Database, DatabaseRef, WeakDatabaseRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::object_store::values::keypath_mapping;
 use crate::parser::driver::{table_query, Arguments};
@@ -65,7 +65,7 @@ fn query_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
 /// # Safety
 /// `query_string` must be null or a C string, and `args` must have `num_args` arguments.
 unsafe fn parse_and_apply_query(
-    realm: &Realm,
+    realm: &Database,
     table: TableRef,
     query_string: *const c_char,
     num_args: usize,
@@ -88,7 +88,7 @@ unsafe fn parse_and_apply_query(
 /// As for [`parse_and_apply_query`].
 unsafe fn parse_for(
     existing: Query,
-    realm: &RealmRef,
+    realm: &DatabaseRef,
     table: TableRef,
     query_string: *const c_char,
     num_args: usize,
@@ -102,7 +102,11 @@ unsafe fn parse_for(
     Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
 }
 
-fn new_query_handle(query: Query, ordering: Option<Arc<DescriptorOrdering>>, realm: WeakRealmRef) -> Box<QueryHandle> {
+fn new_query_handle(
+    query: Query,
+    ordering: Option<Arc<DescriptorOrdering>>,
+    realm: WeakDatabaseRef,
+) -> Box<QueryHandle> {
     Handle::new(QueryContent::new(query, ordering, realm))
 }
 
@@ -139,7 +143,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse(
     args: *const RawArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        let realm = realm.realm();
+        let realm = realm.database();
         let table = realm.transaction().group().table_ref(target_table_key); // Throws
         // SAFETY: same contract.
         let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
@@ -206,7 +210,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
         // SAFETY: same contract.
         unsafe {
             let query = list.value.query(); // Throws
-            parse_for(query, list.realm(), list.table(), query_string, num_args, args) // Throws
+            parse_for(query, list.database(), list.table(), query_string, num_args, args)
+            // Throws
         }
     })
 }
@@ -226,7 +231,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
         // SAFETY: same contract.
         unsafe {
             let query = set.value.query(); // Throws
-            parse_for(query, set.realm(), set.table(), query_string, num_args, args) // Throws
+            parse_for(query, set.database(), set.table(), query_string, num_args, args)
+            // Throws
         }
     })
 }
@@ -250,8 +256,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_results(
 }
 
 /// The realm of results from the user.
-fn realm_of(results: &Results) -> &RealmRef {
-    results.realm().unwrap_or_else(|| throw(Class::LogicError, code::InvalidatedObject, b"The Results have no Realm"))
+fn realm_of(results: &Results) -> &DatabaseRef {
+    results
+        .database()
+        .unwrap_or_else(|| throw(Class::LogicError, code::InvalidatedObject, b"The Results have no Realm"))
 }
 
 /// `bool realm_query_count(const realm_query_t*, size_t* out_count)`
@@ -332,7 +340,7 @@ pub(crate) extern "C-unwind" fn realm_get_backlinks(
 ) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        let realm = object.value.realm();
+        let realm = object.value.database();
         let table = realm.transaction().group().table_ref(source_table_key); // Throws
         let view = TableView::of_backlinks(table, property_key, object.value.obj().clone()); // Throws
         Some(Handle::new(Results::of_view(realm, view, DescriptorOrdering::new())))
@@ -623,7 +631,7 @@ pub(crate) extern "C-unwind" fn realm_results_from_thread_safe_reference(
 ) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         let reference: &ResultsReference = reference.and_then(AnyHandle::get).unwrap_or_else(|| throw_tsr_mismatch());
-        Some(Handle::new(reference.resolve(realm.realm()))) // Throws
+        Some(Handle::new(reference.resolve(realm.database()))) // Throws
     })
 }
 
@@ -633,5 +641,6 @@ pub(crate) extern "C-unwind" fn realm_results_resolve_in(
     from_results: &ResultsHandle,
     target_realm: &RealmHandle,
 ) -> Option<Box<ResultsHandle>> {
-    wrap_err(|| Some(Handle::new(from_results.freeze(target_realm.realm())))) // Throws
+    wrap_err(|| Some(Handle::new(from_results.freeze(target_realm.database()))))
+    // Throws
 }

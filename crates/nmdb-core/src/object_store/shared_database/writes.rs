@@ -1,5 +1,5 @@
-//! The transactions of a realm that can write, those that wait until the write lock is free and until the disk has the
-//! data, and the notifications of a realm.
+//! The transactions of a database that can write, those that wait until the write lock is free and until the disk has the
+//! data, and the notifications of a database.
 
 use crate::throw::{file_access_error, format};
 use std::collections::VecDeque;
@@ -34,7 +34,7 @@ struct AsyncCommit {
 /// Called when a commit is on the disk, or with the error that prevented it.
 pub(crate) type OnCommit = Box<dyn Fn(Option<&Error>)>;
 
-/// The transactions of a realm that are not completed yet.
+/// The transactions of a database that are not completed yet.
 #[derive(Default)]
 pub(super) struct AsyncQueues {
     writes: RefCell<VecDeque<AsyncWrite>>,
@@ -43,7 +43,7 @@ pub(super) struct AsyncQueues {
     /// How many functions are running that make the writes, and that call the completion functions.
     running_writes: Cell<usize>,
     running_completions: Cell<usize>,
-    /// Whether the running write is only a notification that the realm has the write lock.
+    /// Whether the running write is only a notification that the database has the write lock.
     notify_only: Cell<bool>,
     /// Whether the commit of the running write must be written to the disk before the next write.
     is_barrier_requested: Cell<bool>,
@@ -101,10 +101,10 @@ impl AsyncQueues {
 }
 
 // ---------------------------------------------------------------------------
-// Realm
+// Database
 // ---------------------------------------------------------------------------
 
-impl Realm {
+impl Database {
     // --- Completion functions ---
 
     /// `call_completion_callbacks()`
@@ -132,7 +132,7 @@ impl Realm {
         if !self.queues.has_writes() {
             return;
         }
-        // A callback can have closed the realm, but that also clears the queue.
+        // A callback can have closed the database, but that also clears the queue.
         if self.current_transaction().is_some_and(|transaction| transaction.is_async()) {
             self.run_writes_on_proper_thread(); // Throws
         } else {
@@ -142,7 +142,7 @@ impl Realm {
 
     // --- Scheduling ---
 
-    /// Has the function called on the thread of the realm.
+    /// Has the function called on the thread of the database.
     fn invoke(&self, work: Work) {
         if let Some(scheduler) = self.scheduler.get() {
             scheduler.invoke(work); // Throws
@@ -151,17 +151,17 @@ impl Realm {
 
     /// `run_writes_on_proper_thread()`
     fn run_writes_on_proper_thread(&self) {
-        let realm = self.to_ref();
-        self.invoke(Box::new(move || realm.run_writes())); // Throws
+        let database = self.to_ref();
+        self.invoke(Box::new(move || database.run_writes())); // Throws
     }
 
-    /// `async_request_write_mutex(realm)`: runs the writes when the realm has the write lock.
+    /// `async_request_write_mutex(database)`: runs the writes when the database has the write lock.
     fn request_write_mutex(&self) {
-        let realm = self.to_ref();
-        // This is called on another thread, which must not drop the realm
+        let database = self.to_ref();
+        // This is called on another thread, which must not drop the database
         let when_acquired = UniqueFunction::once(move || {
-            if let Some(scheduler) = realm.scheduler.get() {
-                scheduler.invoke(Box::new(move || realm.run_writes())); // Throws
+            if let Some(scheduler) = database.scheduler.get() {
+                scheduler.invoke(Box::new(move || database.run_writes())); // Throws
             }
         });
         self.transaction().request_write_mutex(when_acquired); // Throws
@@ -170,22 +170,22 @@ impl Realm {
     /// `end_current_write(check_pending)`: writes the commits to the disk, if there are any, and gives up the write lock.
     fn end_current_write(&self, check_pending: bool) {
         let Some(transaction) = self.current_transaction() else { return };
-        let realm = self.to_ref();
+        let database = self.to_ref();
         // This is called on another thread
         let mut when_synchronized = UniqueFunction::once(move || {
-            let scheduler = realm.scheduler.get();
-            let realm = Cell::new(Some(realm));
+            let scheduler = database.scheduler.get();
+            let database = Cell::new(Some(database));
             let complete = move || {
-                // The realm is dropped here, and not when all of the work is done
-                if let Some(realm) = realm.take() {
-                    realm.run_async_completions() // Throws
+                // The database is dropped here, and not when all of the work is done
+                if let Some(database) = database.take() {
+                    database.run_async_completions() // Throws
                 }
             };
             if let Some(scheduler) = scheduler {
                 scheduler.invoke(Box::new(complete)); // Throws
             }
         });
-        // SAFETY: the realm keeps the transaction until the function was called. If the user closes it, it waits for that.
+        // SAFETY: the database keeps the transaction until the function was called. If the user closes it, it waits for that.
         unsafe { async_complete_writes(&transaction, &mut when_synchronized) }; // Throws
         drop((transaction, when_synchronized));
         if check_pending && self.queues.commits.borrow().is_empty() {
@@ -197,7 +197,7 @@ impl Realm {
 
     /// `run_writes()`
     fn run_writes(&self) {
-        // The realm can be closed, and the disk may not have the last commits. There are more calls when it does.
+        // The database can be closed, and the disk may not have the last commits. There are more calls when it does.
         if self.current_transaction().is_none_or(|transaction| transaction.is_synchronizing()) {
             return;
         }
@@ -245,7 +245,7 @@ impl Realm {
                 return;
             }
 
-            // Realm may have been closed in the write function
+            // Database may have been closed in the write function
             let Some(transaction) = self.current_transaction() else { return };
             // if we've run the full transaction, there is follow up work to do:
             if transaction.version() > prev_version {
@@ -267,7 +267,7 @@ impl Realm {
         drop(running_writes);
     }
 
-    /// `async_begin_transaction(the_write_block, notify_only)`: calls `writer` when the realm has the write lock. The result
+    /// `async_begin_transaction(the_write_block, notify_only)`: calls `writer` when the database has the write lock. The result
     /// is a handle to cancel it.
     pub(crate) fn async_begin_transaction(&self, writer: Box<dyn Fn()>, notify_only: bool) -> u32 {
         self.check_can_create_write_transaction(); // Throws
@@ -385,7 +385,7 @@ impl Realm {
         self.coordinator().commit_write(self, true)?;
         self.cache_new_schema(); // Throws
 
-        // Realm might have been closed
+        // Database might have been closed
         if self.has_transaction() {
             // Any previous async commits got flushed along with the sync commit
             self.call_completion_callbacks(); // Throws
@@ -462,7 +462,7 @@ impl Realm {
     }
 
     pub(super) fn do_refresh(&self) -> Result<bool, Error> {
-        // Frozen Realms never change.
+        // Frozen Databases never change.
         if self.is_frozen() {
             return Ok(false);
         }
@@ -495,12 +495,12 @@ impl Realm {
     // --- Copies ---
 
     /// `convert(config, merge_into_existing)`: copies the data to the file of `config`.
-    pub(crate) fn convert(&self, config: &RealmConfig, merge_into_existing: bool) -> Result<(), Error> {
+    pub(crate) fn convert(&self, config: &DatabaseConfig, merge_into_existing: bool) -> Result<(), Error> {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
 
         if merge_into_existing && file_exists(&config.path)? {
-            let destination = Realm::open(config.clone())?;
+            let destination = Database::open(config.clone())?;
             destination.begin_transaction()?;
             copy_to(self.transaction().group(), &destination.transaction()); // Throws
             return destination.commit_transaction();
@@ -521,7 +521,7 @@ pub(crate) fn invalid_encryption_key() -> Error {
     Error::new(Class::InvalidEncryptionKey, code::InvalidEncryptionKey, b"Encryption key must be 64 bytes.")
 }
 
-/// `delete_files(realm_file_path, did_delete)`. Fails if a realm uses the file. As in C++, `did_delete` does not change
+/// `delete_files(database_file_path, did_delete)`. Fails if a database uses the file. As in C++, `did_delete` does not change
 /// if there is only a directory for the file.
 pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) -> Result<(), Error> {
     let deleted = call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), false));
@@ -539,7 +539,7 @@ pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) -> Re
     };
     if !is_locked {
         let message = format(c_text!("Cannot delete files of an open database: '%1' is still in use."), &[p_bytes(path)]);
-        return Err(file_access_error(code::DeleteOnOpenRealm, &message, path, 0));
+        return Err(file_access_error(code::DeleteOnOpenDatabase, &message, path, 0));
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! Port of `object-store/impl/transact_log_handler.cpp`: advances the transaction of a realm, and calls its binding
+//! Port of `object-store/impl/transact_log_handler.cpp`: advances the transaction of a database, and calls its binding
 //! context and its notifiers.
 //!
 //! C++ also has an adapter for key-value observation, which tells a binding context about changes in the objects that it
@@ -21,11 +21,11 @@ use crate::error::Error;
 use crate::transact_log::parser::{parse_transact_log, BlockStream, InstructionHandler};
 use crate::transaction::{Stage, Transaction};
 
-/// `RealmCoordinator::package_notifiers`: removes the notifiers that have nothing to deliver for this version or a later
+/// `Coordinator::package_notifiers`: removes the notifiers that have nothing to deliver for this version or a later
 /// one. The transaction has that version, unless no notifiers are left.
 pub(super) type Package<'a> = &'a dyn Fn(&mut Vec<Arc<Notifier>>, u64) -> Result<Option<TransactionRef>, Error>;
 
-/// `NotifierPackage`: the notifiers to call when a realm has advanced.
+/// `NotifierPackage`: the notifiers to call when a database has advanced.
 #[derive(Default)]
 pub(super) struct NotifierPackage<'a> {
     pub(super) notifiers: Vec<Arc<Notifier>>,
@@ -111,7 +111,7 @@ fn advance_with_notifications(
         if let Some(context) = context.filter(|_| old_version != transaction.version()) {
             context.did_change(Some(transaction.version())); // Throws
         }
-        // The user can close the realm in each callback.
+        // The user can close the database in each callback.
         if transaction.stage() != Stage::Ready {
             notifiers.after_advance(); // Throws
         }

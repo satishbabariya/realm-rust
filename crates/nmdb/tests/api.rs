@@ -8,20 +8,20 @@ use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nmdb::{Class, Config, Error, ErrorKind, FromValue, Property, Realm, Result, Type, Value};
+use nmdb::{Class, Config, Database, Error, ErrorKind, FromValue, Property, Result, Type, Value};
 
-/// A new path for a realm. The directory is deleted at the end.
+/// A new path for a database. The directory is deleted at the end.
 struct Directory(PathBuf);
 
 impl Directory {
     fn new(test: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("realm-api-{}-{test}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nmdb-api-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         Directory(path)
     }
 
     fn config(&self) -> Config {
-        Config::new(self.0.join("test.realm"))
+        Config::new(self.0.join("test.nmdb"))
     }
 }
 
@@ -42,9 +42,9 @@ fn person() -> Class {
 }
 
 /// Ada (36), Grace (85) and Alan, who has no age.
-fn people(directory: &Directory) -> Realm {
-    let mut realm = directory.config().class(person()).open().unwrap();
-    realm
+fn people(directory: &Directory) -> Database {
+    let mut database = directory.config().class(person()).open().unwrap();
+    database
         .write(|tx| {
             for (id, name, age) in [(1, "Ada", Some(36)), (2, "Grace", Some(85)), (3, "Alan", None)] {
                 tx.create_with_key("Person", id)?.set("name", name)?.set("age", age)?;
@@ -52,11 +52,11 @@ fn people(directory: &Directory) -> Realm {
             Ok::<_, Error>(())
         })
         .unwrap();
-    realm
+    database
 }
 
-fn names(realm: &Realm, query: &str, arguments: &[Value]) -> Result<Vec<String>> {
-    realm.query("Person", query, arguments)?.iter().map(|person| person?.get("name")).collect()
+fn names(database: &Database, query: &str, arguments: &[Value]) -> Result<Vec<String>> {
+    database.query("Person", query, arguments)?.iter().map(|person| person?.get("name")).collect()
 }
 
 #[test]
@@ -64,41 +64,41 @@ fn objects_are_in_the_file() -> Result<()> {
     let directory = Directory::new("file");
     drop(people(&directory));
 
-    let realm = directory.config().open()?;
-    assert_eq!(realm.classes(), ["Person"]);
-    assert_eq!(realm.all("Person")?.len()?, 3);
-    let ada = realm.find("Person", 1)?.unwrap();
+    let database = directory.config().open()?;
+    assert_eq!(database.classes(), ["Person"]);
+    assert_eq!(database.all("Person")?.len()?, 3);
+    let ada = database.find("Person", 1)?.unwrap();
     assert_eq!(ada.get::<&str>("name")?, "Ada");
     assert_eq!(ada.get::<Option<i64>>("age")?, Some(36));
-    assert_eq!(realm.find("Person", 3)?.unwrap().get::<Option<i64>>("age")?, None);
-    assert!(realm.find("Person", 4)?.is_none());
-    assert!(realm.find("Person", "Ada")?.is_none());
+    assert_eq!(database.find("Person", 3)?.unwrap().get::<Option<i64>>("age")?, None);
+    assert!(database.find("Person", 4)?.is_none());
+    assert!(database.find("Person", "Ada")?.is_none());
     Ok(())
 }
 
 #[test]
 fn queries() -> Result<()> {
     let directory = Directory::new("queries");
-    let realm = people(&directory);
-    assert_eq!(names(&realm, "TRUEPREDICATE SORT(name DESC)", &[])?, ["Grace", "Alan", "Ada"]);
-    assert_eq!(names(&realm, "name BEGINSWITH $0 && age > $1", &["A".into(), 30.into()])?, ["Ada"]);
-    assert_eq!(names(&realm, "age == $0", &[Value::Null])?, ["Alan"]);
-    assert!(realm.query("Person", "name ==", &[]).is_err());
-    assert!(realm.query("Person", "name == $0", &[]).is_err());
-    assert!(realm.query("Animal", "TRUEPREDICATE", &[]).is_err());
-    assert!(realm.all("Person")?.get(3).is_err());
-    assert_eq!(realm.query("Person", "age > 100", &[])?.first()?.map(|person| person.key()), None);
+    let database = people(&directory);
+    assert_eq!(names(&database, "TRUEPREDICATE SORT(name DESC)", &[])?, ["Grace", "Alan", "Ada"]);
+    assert_eq!(names(&database, "name BEGINSWITH $0 && age > $1", &["A".into(), 30.into()])?, ["Ada"]);
+    assert_eq!(names(&database, "age == $0", &[Value::Null])?, ["Alan"]);
+    assert!(database.query("Person", "name ==", &[]).is_err());
+    assert!(database.query("Person", "name == $0", &[]).is_err());
+    assert!(database.query("Animal", "TRUEPREDICATE", &[]).is_err());
+    assert!(database.all("Person")?.get(3).is_err());
+    assert_eq!(database.query("Person", "age > 100", &[])?.first()?.map(|person| person.key()), None);
     Ok(())
 }
 
 #[test]
 fn links_and_lists() -> Result<()> {
     let directory = Directory::new("links");
-    let mut realm = people(&directory);
-    let grace = realm.find("Person", 2)?.unwrap().key();
-    let alan = realm.find("Person", 3)?.unwrap().key();
-    let ada = realm.find("Person", 1)?.unwrap().key();
-    realm.write(|tx| {
+    let mut database = people(&directory);
+    let grace = database.find("Person", 2)?.unwrap().key();
+    let alan = database.find("Person", 3)?.unwrap().key();
+    let ada = database.find("Person", 1)?.unwrap().key();
+    database.write(|tx| {
         let mut ada = tx.get_mut(ada)?.unwrap();
         ada.set("best", grace)?;
         let mut friends = ada.list("friends")?;
@@ -117,20 +117,20 @@ fn links_and_lists() -> Result<()> {
         Ok::<_, Error>(())
     })?;
 
-    let person = realm.get(ada)?.unwrap();
+    let person = database.get(ada)?.unwrap();
     assert_eq!(person.linked("best")?.unwrap().get::<&str>("name")?, "Grace");
     assert_eq!(person.get::<Value>("best")?, Value::Link(grace));
     assert_eq!(person.list("friends")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [grace, alan]);
     assert_eq!(person.list("notes")?.iter().collect::<Result<Vec<&str>>>()?, ["three"]);
-    assert_eq!(names(&realm, "ANY friends.name == 'Alan'", &[])?, ["Ada"]);
-    assert_eq!(names(&realm, "best == $0", &[grace.into()])?, ["Ada"]);
+    assert_eq!(names(&database, "ANY friends.name == 'Alan'", &[])?, ["Ada"]);
+    assert_eq!(names(&database, "best == $0", &[grace.into()])?, ["Ada"]);
 
     // Links to a deleted object go away.
-    realm.write(|tx| tx.delete(grace))?;
-    let person = realm.get(ada)?.unwrap();
+    database.write(|tx| tx.delete(grace))?;
+    let person = database.get(ada)?.unwrap();
     assert!(person.linked("best")?.is_none());
     assert_eq!(person.list("friends")?.len()?, 1);
-    assert!(realm.get(grace)?.is_none());
+    assert!(database.get(grace)?.is_none());
     Ok(())
 }
 
@@ -143,8 +143,8 @@ fn sets_and_dictionaries() -> Result<()> {
         .property(Property::new("others", link()).set())
         .property(Property::new("sizes", Type::Int).dictionary())
         .property(Property::new("named", link()).dictionary());
-    let mut realm = directory.config().class(group).open()?;
-    let (a, b) = realm.write(|tx| {
+    let mut database = directory.config().class(group).open()?;
+    let (a, b) = database.write(|tx| {
         let b = tx.create("Group")?.key();
         let mut a = tx.create("Group")?;
         let mut tags = a.set_of("tags")?;
@@ -176,7 +176,7 @@ fn sets_and_dictionaries() -> Result<()> {
         Ok::<_, Error>((a.key(), b))
     })?;
 
-    let group = realm.get(a)?.unwrap();
+    let group = database.get(a)?.unwrap();
     assert_eq!(group.set_of("tags")?.iter().collect::<Result<Vec<&str>>>()?, ["x", "y"]);
     assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [b]);
     let mut sizes = group.dictionary("sizes")?.iter().collect::<Result<Vec<(&str, i64)>>>()?;
@@ -186,9 +186,9 @@ fn sets_and_dictionaries() -> Result<()> {
     let named = group.dictionary("named")?;
     assert_eq!(named.get::<nmdb::ObjectKey>("b")?, Some(b));
     assert_eq!(named.get::<Option<nmdb::ObjectKey>>("nobody")?, Some(None));
-    assert_eq!(realm.query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
+    assert_eq!(database.query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
 
-    realm.write(|tx| {
+    database.write(|tx| {
         let mut group = tx.get_mut(a)?.unwrap();
         group.set_of("tags")?.clear()?;
         group.dictionary("sizes")?.clear()?;
@@ -209,8 +209,8 @@ fn embedded_objects() -> Result<()> {
         .property(Property::new("parent", Type::Link("Company".into())))
         .property(Property::new("parts", Type::Link("Company".into())).list());
     let class = Class::new("Address").embedded().property(Property::new("city", Type::String));
-    let mut realm = directory.config().class(company).class(class).open()?;
-    let key = realm.write(|tx| {
+    let mut database = directory.config().class(company).class(class).open()?;
+    let key = database.write(|tx| {
         assert!(tx.create("Address").is_err());
         let mut company = tx.create("Company")?;
         company.create_embedded("main")?.set("city", "Paris")?;
@@ -228,16 +228,16 @@ fn embedded_objects() -> Result<()> {
         assert!(company.list("parts")?.push_embedded().is_err());
         Ok::<_, Error>(company.key())
     })?;
-    let company = realm.get(key)?.unwrap();
+    let company = database.get(key)?.unwrap();
     assert_eq!(company.linked("main")?.unwrap().get::<&str>("city")?, "London");
     let others = company.list("others")?;
     assert_eq!((others.object(0)?.get("city")?, others.object(1)?.get("city")?), ("Oslo", "Rome"));
     assert!(others.object(2).is_err());
     let home = company.dictionary("named")?.get::<nmdb::ObjectKey>("home")?.unwrap();
-    assert_eq!(realm.get(home)?.unwrap().get::<&str>("city")?, "Bern");
-    assert_eq!(realm.all("Address")?.len()?, 4);
-    realm.write(|tx| tx.delete(key))?;
-    assert_eq!(realm.all("Address")?.len()?, 0);
+    assert_eq!(database.get(home)?.unwrap().get::<&str>("city")?, "Bern");
+    assert_eq!(database.all("Address")?.len()?, 4);
+    database.write(|tx| tx.delete(key))?;
+    assert_eq!(database.all("Address")?.len()?, 0);
     Ok(())
 }
 
@@ -278,30 +278,30 @@ fn migrations() -> Result<()> {
         new.create_with_key("Person", 4)?.set("full_name", "Barbara")?;
         Ok(())
     };
-    let realm = config().schema_version(1).migration(migrate).open()?;
-    assert_eq!(realm.schema_version(), 1);
-    let ada = realm.find("Person", 1)?.unwrap();
+    let database = config().schema_version(1).migration(migrate).open()?;
+    assert_eq!(database.schema_version(), 1);
+    let ada = database.find("Person", 1)?.unwrap();
     assert_eq!((ada.get("full_name")?, ada.get("age")?, ada.get("age_text")?), ("Ada", 36, "36"));
-    assert_eq!(realm.find("Person", 3)?.unwrap().get::<Option<&str>>("age_text")?, None);
-    assert_eq!(realm.find("Person", 4)?.unwrap().get::<&str>("full_name")?, "Barbara");
-    drop(realm);
+    assert_eq!(database.find("Person", 3)?.unwrap().get::<Option<&str>>("age_text")?, None);
+    assert_eq!(database.find("Person", 4)?.unwrap().get::<&str>("full_name")?, "Barbara");
+    drop(database);
     // It has happened already.
-    let realm = config().schema_version(1).migration(|_, _| panic!("a second migration")).open()?;
-    assert_eq!(realm.all("Person")?.len()?, 4);
+    let database = config().schema_version(1).migration(|_, _| panic!("a second migration")).open()?;
+    assert_eq!(database.all("Person")?.len()?, 4);
     Ok(())
 }
 
 #[test]
-fn frozen_realms() -> Result<()> {
+fn frozen_databases() -> Result<()> {
     let directory = Directory::new("frozen");
-    let mut realm = people(&directory);
-    let grace = realm.find("Person", 2)?.unwrap().key();
-    realm.write(|tx| {
+    let mut database = people(&directory);
+    let grace = database.find("Person", 2)?.unwrap().key();
+    database.write(|tx| {
         tx.get_mut(grace)?.unwrap().list("notes")?.push("a note")?;
         Ok::<_, Error>(())
     })?;
-    let frozen = realm.freeze()?;
-    realm.write(|tx| tx.delete_all("Person"))?;
+    let frozen = database.freeze()?;
+    database.write(|tx| tx.delete_all("Person"))?;
     let read = || {
         for _ in 0..20 {
             assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3);
@@ -316,7 +316,7 @@ fn frozen_realms() -> Result<()> {
         let threads: Vec<_> = (0..4).map(|_| scope.spawn(read)).collect();
         threads.into_iter().for_each(|thread| thread.join().unwrap());
     });
-    drop(realm);
+    drop(database);
     std::thread::spawn(move || assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3)).join().unwrap();
     Ok(())
 }
@@ -336,42 +336,42 @@ fn decimal_numbers() {
 #[test]
 fn a_failed_transaction_changes_nothing() -> Result<()> {
     let directory = Directory::new("rollback");
-    let mut realm = people(&directory);
-    let result: Result<()> = realm.write(|tx| {
+    let mut database = people(&directory);
+    let result: Result<()> = database.write(|tx| {
         tx.delete_all("Person")?;
         assert!(tx.all("Person")?.is_empty()?);
         tx.create_with_key("Person", 7)?.set("name", 5)?;
         Ok(())
     });
     assert!(result.is_err());
-    assert_eq!(realm.all("Person")?.len()?, 3);
+    assert_eq!(database.all("Person")?.len()?, 3);
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        realm.write(|tx| -> Result<()> {
+        database.write(|tx| -> Result<()> {
             tx.delete_all("Person")?;
             panic!("in a transaction")
         })
     }));
     assert!(panicked.is_err());
-    assert_eq!(realm.all("Person")?.len()?, 3);
+    assert_eq!(database.all("Person")?.len()?, 3);
 
-    let mut transaction = realm.begin()?;
+    let mut transaction = database.begin()?;
     transaction.delete_all("Person")?;
     drop(transaction);
-    assert_eq!(realm.all("Person")?.len()?, 3);
+    assert_eq!(database.all("Person")?.len()?, 3);
     Ok(())
 }
 
 #[test]
 fn errors() -> Result<()> {
     let directory = Directory::new("errors");
-    let mut realm = people(&directory);
-    let ada = realm.find("Person", 1)?.unwrap();
+    let mut database = people(&directory);
+    let ada = database.find("Person", 1)?.unwrap();
     assert!(ada.get::<i64>("name").is_err());
     assert!(ada.get::<i64>("size").is_err());
     assert!(ada.get::<Value>("notes").is_err());
     assert!(ada.list("name").is_err());
-    realm.write(|tx| {
+    database.write(|tx| {
         assert!(tx.create("Person").is_err());
         assert!(tx.create_with_key("Person", 1).is_err());
         assert!(tx.create_with_key("Person", "one").is_err());
@@ -398,19 +398,19 @@ fn kinds_of_errors() -> Result<()> {
     })?;
     let refused = |config: Config| config.open().err().unwrap();
 
-    let error = refused(Config::new(directory.0.join("nothing/test.realm")));
+    let error = refused(Config::new(directory.0.join("nothing/test.nmdb")));
     assert_eq!(error.kind(), ErrorKind::FileNotFound);
     assert!(error.path().unwrap().starts_with(&directory.0));
     assert_eq!(error.os_error().unwrap().kind(), std::io::ErrorKind::NotFound);
 
-    let secret = Config::new(directory.0.join("secret.realm"));
+    let secret = Config::new(directory.0.join("secret.nmdb"));
     secret.clone().encryption_key([1; 64]).open()?;
     assert_eq!(refused(secret.clone().encryption_key([2; 64])).kind(), ErrorKind::WrongKey);
     assert_eq!(refused(secret).kind(), ErrorKind::InvalidFile);
     assert_eq!(refused(directory.config().encryption_key([1; 64])).kind(), ErrorKind::WrongKey);
 
     // The error of a function of the program comes back as it was.
-    let missing = refused(Config::new(directory.0.join("nothing/test.realm")));
+    let missing = refused(Config::new(directory.0.join("nothing/test.nmdb")));
     let same = missing.clone();
     let config = directory.config().class(Class::new("New")).schema_version(9).migration(move |_, _| Err(same.clone()));
     assert_eq!(refused(config), missing);
@@ -420,19 +420,19 @@ fn kinds_of_errors() -> Result<()> {
 #[test]
 fn versions() -> Result<()> {
     let directory = Directory::new("versions");
-    let mut realm = people(&directory);
-    let path = directory.0.join("test.realm");
+    let mut database = people(&directory);
+    let path = directory.0.join("test.nmdb");
     std::thread::spawn(move || {
-        let mut realm = Config::new(path).open().unwrap();
-        realm.write(|tx| tx.delete_all("Person")).unwrap();
+        let mut database = Config::new(path).open().unwrap();
+        database.write(|tx| tx.delete_all("Person")).unwrap();
     })
     .join()
     .unwrap();
-    // The other thread has changed the file, but not what this realm shows.
-    assert_eq!(names(&realm, "name == 'Ada'", &[])?, ["Ada"]);
-    assert!(realm.refresh()?);
-    assert!(!realm.refresh()?);
-    assert!(realm.all("Person")?.is_empty()?);
+    // The other thread has changed the file, but not what this database shows.
+    assert_eq!(names(&database, "name == 'Ada'", &[])?, ["Ada"]);
+    assert!(database.refresh()?);
+    assert!(!database.refresh()?);
+    assert!(database.all("Person")?.is_empty()?);
     Ok(())
 }
 
@@ -460,12 +460,13 @@ fn values_of_every_type() -> Result<()> {
         class = class.property(Property::new(format!("{name}_dictionary"), value_type.clone()).optional().dictionary());
     }
     for encryption_key in [None, Some([3; 64])] {
-        let mut config = Config::new(directory.0.join(format!("{}.realm", encryption_key.is_some()))).class(class.clone());
+        let mut config =
+            Config::new(directory.0.join(format!("{}.nmdb", encryption_key.is_some()))).class(class.clone());
         if let Some(key) = encryption_key {
             config = config.encryption_key(key);
         }
-        let mut realm = config.open()?;
-        let key = realm.write(|tx| {
+        let mut database = config.open()?;
+        let key = database.write(|tx| {
             let mut object = tx.create("Values")?;
             for (name, _, value) in types.clone() {
                 object.set(name, value)?.set(&format!("{name}_optional"), value)?;
@@ -487,7 +488,7 @@ fn values_of_every_type() -> Result<()> {
             }
             Ok::<_, Error>(object.key())
         })?;
-        let object = realm.get(key)?.unwrap();
+        let object = database.get(key)?.unwrap();
         for (name, _, value) in types.clone() {
             assert_eq!(object.get::<Value>(name)?, value);
             assert_eq!(object.get::<Value>(&format!("{name}_optional"))?, Value::Null);
@@ -508,49 +509,49 @@ fn values_of_every_type() -> Result<()> {
 #[test]
 fn watching() -> Result<()> {
     let directory = Directory::new("watching");
-    let mut realm = people(&directory);
-    let mut by_name = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
-    let mut ada = realm.find("Person", 1)?.unwrap().watch()?;
-    let mut friends = realm.find("Person", 1)?.unwrap().list("friends")?.watch()?;
+    let mut database = people(&directory);
+    let mut by_name = database.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+    let mut ada = database.find("Person", 1)?.unwrap().watch()?;
+    let mut friends = database.find("Person", 1)?.unwrap().list("friends")?.watch()?;
     assert!(by_name.changes().is_empty());
 
     // The first element has no changes.
-    realm.refresh()?;
+    database.refresh()?;
     let [first] = &*by_name.changes() else { panic!() };
     assert!(first.is_empty());
     let [first] = &*ada.changes() else { panic!() };
     assert!(first.is_empty());
     friends.changes();
-    realm.refresh()?;
+    database.refresh()?;
     assert!(by_name.changes().is_empty());
 
-    let before = names(&realm, "TRUEPREDICATE SORT(name ASC)", &[])?;
+    let before = names(&database, "TRUEPREDICATE SORT(name ASC)", &[])?;
     // The changes of another thread and those of this one
-    let path = directory.0.join("test.realm");
+    let path = directory.0.join("test.nmdb");
     std::thread::spawn(move || {
-        let mut realm = Config::new(path).open().unwrap();
-        realm.write(|tx| tx.create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
+        let mut database = Config::new(path).open().unwrap();
+        database.write(|tx| tx.create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
     })
     .join()
     .unwrap();
-    assert!(realm.refresh()?);
+    assert!(database.refresh()?);
     let [changes] = &*by_name.changes() else { panic!() };
     assert_eq!(changes.insertions, [0]);
     assert!(changes.deletions.is_empty() && changes.modifications.is_empty());
 
-    realm.write(|tx| {
+    database.write(|tx| {
         tx.find_or_create("Person", 1)?.0.set("age", 50)?.add("age", 1)?;
         Ok::<_, Error>(())
     })?;
-    realm.refresh()?;
+    database.refresh()?;
     let position = before.iter().position(|name| name == "Ada").unwrap() + 1;
     let [changes] = &*by_name.changes() else { panic!() };
     assert_eq!((&*changes.modifications, &*changes.new_modifications), (&[position][..], &[position][..]));
     let [changes] = &*ada.changes() else { panic!() };
     assert_eq!(changes.properties, ["age"]);
 
-    realm.write(|tx| tx.delete_all("Person"))?;
-    realm.refresh()?;
+    database.write(|tx| tx.delete_all("Person"))?;
+    database.refresh()?;
     let [changes] = &*by_name.changes() else { panic!() };
     assert_eq!(changes.deletions.len(), before.len() + 1);
     assert!(ada.changes()[0].is_deleted);
@@ -564,8 +565,8 @@ fn watching_collections() -> Result<()> {
     let class = Class::new("Shelf")
         .property(Property::new("set", Type::Int).set())
         .property(Property::new("dictionary", Type::Int).dictionary());
-    let mut realm = directory.config().class(class).open()?;
-    let shelf = realm.write(|tx| {
+    let mut database = directory.config().class(class).open()?;
+    let shelf = database.write(|tx| {
         let mut shelf = tx.create("Shelf")?;
         for (key, value) in [("a", 1), ("b", 2), ("c", 3)] {
             shelf.set_of("set")?.insert(value)?;
@@ -573,15 +574,15 @@ fn watching_collections() -> Result<()> {
         }
         Ok::<_, Error>(shelf.key())
     })?;
-    let mut set = realm.get(shelf)?.unwrap().set_of("set")?.watch()?;
-    let mut dictionary = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
-    let unused = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
-    realm.refresh()?;
+    let mut set = database.get(shelf)?.unwrap().set_of("set")?.watch()?;
+    let mut dictionary = database.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    let unused = database.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    database.refresh()?;
     drop(unused);
     assert!(set.changes()[0].is_empty() && dictionary.changes()[0].is_empty());
 
     for step in [1, 2] {
-        realm.write(|tx| {
+        database.write(|tx| {
             let mut shelf = tx.get_mut(shelf)?.unwrap();
             if step == 1 {
                 shelf.set_of("set")?.insert(0)?;
@@ -593,7 +594,7 @@ fn watching_collections() -> Result<()> {
             }
             Ok::<_, Error>(())
         })?;
-        realm.refresh()?;
+        database.refresh()?;
     }
     // Two versions, so there are two elements.
     let changes = set.changes();
@@ -603,10 +604,10 @@ fn watching_collections() -> Result<()> {
     assert_eq!(changes[1].modifications, ["b"]);
     assert_eq!((changes.len(), dictionary.changes().len()), (2, 0));
 
-    // A frozen realm never changes.
-    assert!(realm.freeze()?.all("Shelf")?.watch().is_err());
-    // The realm stays open for these.
-    drop(realm);
+    // A frozen database never changes.
+    assert!(database.freeze()?.all("Shelf")?.watch().is_err());
+    // The database stays open for these.
+    drop(database);
     assert!(set.changes().is_empty());
     Ok(())
 }
@@ -614,26 +615,26 @@ fn watching_collections() -> Result<()> {
 #[test]
 fn watching_while_others_write() -> Result<()> {
     let directory = Directory::new("watching-others");
-    let mut realm = people(&directory);
-    let mut watch = realm.all("Person")?.watch()?;
-    realm.refresh()?;
+    let mut database = people(&directory);
+    let mut watch = database.all("Person")?.watch()?;
+    database.refresh()?;
     watch.changes();
     let writers: Vec<_> = (0..3)
         .map(|writer| {
-            let path = directory.0.join("test.realm");
+            let path = directory.0.join("test.nmdb");
             std::thread::spawn(move || {
-                let mut realm = Config::new(path).open().unwrap();
+                let mut database = Config::new(path).open().unwrap();
                 for i in 0..20 {
-                    realm.write(|tx| tx.create_with_key("Person", 1000 * (writer + 1) + i).map(drop)).unwrap();
+                    database.write(|tx| tx.create_with_key("Person", 1000 * (writer + 1) + i).map(drop)).unwrap();
                 }
             })
         })
         .collect();
     let mut count = 3;
     while count < 63 {
-        realm.refresh()?;
+        database.refresh()?;
         count += watch.changes().iter().map(|changes| changes.insertions.len()).sum::<usize>();
-        assert_eq!(count, realm.all("Person")?.len()?);
+        assert_eq!(count, database.all("Person")?.len()?);
     }
     writers.into_iter().for_each(|writer| writer.join().unwrap());
     Ok(())
@@ -655,8 +656,8 @@ fn failed_first_insertion() -> Result<()> {
         }
         Ok::<_, Error>(page.key())
     })?;
-    let realm = config.open()?;
-    let page = realm.get(page)?.unwrap();
+    let database = config.open()?;
+    let page = database.get(page)?.unwrap();
     let list = page.list("list")?;
     assert_eq!(list.len()?, 300);
     for i in 0..100 {
@@ -679,8 +680,8 @@ fn collections_as_values() -> Result<()> {
         .property(Property::new("ints", Type::Int).list())
         .property(Property::new("int", Type::Int));
     let config = directory.config().class(class);
-    let mut realm = config.clone().open()?;
-    let page = realm.write(|tx| {
+    let mut database = config.clone().open()?;
+    let page = database.write(|tx| {
         let mut page = tx.create("Page")?;
         assert!(page.list("value").is_err() && page.dictionary("value").is_err());
         let mut any = page.set_dictionary("value")?;
@@ -712,13 +713,13 @@ fn collections_as_values() -> Result<()> {
         assert_eq!(page.list("ints")?.view().len()?, 0);
         Ok::<_, Error>(page.key())
     })?;
-    drop(realm);
+    drop(database);
 
-    let mut realm = config.open()?;
-    assert!(realm.query("Page", "value == $0", &[Value::List]).is_err());
-    assert_eq!(realm.query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
+    let mut database = config.open()?;
+    assert!(database.query("Page", "value == $0", &[Value::List]).is_err());
+    assert_eq!(database.query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
     let mut watch = {
-        let page = realm.get(page)?.unwrap();
+        let page = database.get(page)?.unwrap();
         assert_eq!(page.get::<Value>("value")?, Value::Dictionary);
         let any = page.dictionary("value")?;
         let mut values: Vec<(&str, Value)> = any.iter().collect::<Result<_>>()?;
@@ -726,7 +727,7 @@ fn collections_as_values() -> Result<()> {
         assert_eq!(values, [("authors", Value::List), ("empty", Value::Dictionary), ("title", Value::String("Rust"))]);
         let authors = any.list("authors")?.unwrap();
         let name: &str = {
-            // The text lives as long as the realm is borrowed, also when the accessors are gone.
+            // The text lives as long as the database is borrowed, also when the accessors are gone.
             let grace = page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?;
             grace.get("name")?.unwrap()
         };
@@ -735,29 +736,29 @@ fn collections_as_values() -> Result<()> {
         assert_eq!(page.list("indexed")?.get::<i64>(0)?, 1);
         authors.watch()?
     };
-    realm.refresh()?;
+    database.refresh()?;
     watch.changes();
 
-    realm.write(|tx| {
+    database.write(|tx| {
         let mut page = tx.get_mut(page)?.unwrap();
         page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?.insert("name", "Alan")?;
         page.dictionary("value")?.list("authors")?.unwrap().remove(0)?;
         Ok::<_, Error>(())
     })?;
-    realm.refresh()?;
+    database.refresh()?;
     let changes = watch.changes();
     assert_eq!((&*changes[0].deletions, &*changes[0].modifications), (&[0][..], &[2][..]));
 
-    realm.write(|tx| {
+    database.write(|tx| {
         let mut page = tx.get_mut(page)?.unwrap();
         page.set("value", 1)?.set("indexed", Value::Null)?;
         page.list("list")?.set(0, "text")?;
         Ok::<_, Error>(())
     })?;
-    realm.refresh()?;
+    database.refresh()?;
     assert_eq!(watch.changes().last().unwrap().deletions, [0, 1]);
-    assert_eq!(realm.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
-    assert!(realm.get(page)?.unwrap().list("list")?.list(0).is_err());
+    assert_eq!(database.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
+    assert!(database.get(page)?.unwrap().list("list")?.list(0).is_err());
     Ok(())
 }
 
@@ -765,7 +766,7 @@ fn collections_as_values() -> Result<()> {
 fn times() -> Result<()> {
     let directory = Directory::new("times");
     let class = Class::new("Event").property(Property::new("at", Type::Timestamp).optional());
-    let mut realm = directory.config().class(class).open()?;
+    let mut database = directory.config().class(class).open()?;
     let part = Duration::new(5, 7);
     let now = SystemTime::now();
     for (time, value) in [
@@ -776,16 +777,16 @@ fn times() -> Result<()> {
         (now, now.into()),
     ] {
         assert_eq!(Value::from(time), value);
-        let key = realm.write(|tx| {
+        let key = database.write(|tx| {
             let mut event = tx.create("Event")?;
             event.set("at", time)?;
             Ok::<_, Error>(event.key())
         })?;
-        let event = realm.get(key)?.unwrap();
+        let event = database.get(key)?.unwrap();
         assert_eq!((event.get::<SystemTime>("at")?, event.get::<Value>("at")?), (time, value));
     }
-    assert_eq!(realm.query("Event", "at < $0", &[UNIX_EPOCH.into()])?.len()?, 2);
-    assert_eq!(realm.all("Event")?.max::<SystemTime>("at")?, Some(now));
+    assert_eq!(database.query("Event", "at < $0", &[UNIX_EPOCH.into()])?.len()?, 2);
+    assert_eq!(database.all("Event")?.max::<SystemTime>("at")?, Some(now));
     // The largest times of a file, which `SystemTime` has too, and a value that is no time.
     let ends = [Value::Timestamp(i64::MAX, 999_999_999), Value::Timestamp(i64::MIN + 1, -999_999_999)];
     for end in ends {
@@ -800,36 +801,36 @@ fn full_text() -> Result<()> {
     let directory = Directory::new("full-text");
     let class = |body: Property| Class::new("Page").property(body);
     let body = || Property::new("body", Type::String);
-    let count = |realm: &Realm, words: &str| realm.query("Page", "body TEXT $0", &[words.into()])?.len();
+    let count = |database: &Database, words: &str| database.query("Page", "body TEXT $0", &[words.into()])?.len();
     // The index can come later, also in place of another one. A migration without a function made one that was empty.
     for (i, before) in [body(), body().full_text().indexed()].into_iter().enumerate() {
         for has_function in [false, true] {
-            let config = |body| Config::new(directory.0.join(format!("{i}-{has_function}.realm"))).class(class(body));
-            let mut realm = config(before.clone()).open()?;
-            realm.write(|tx| {
+            let config = |body| Config::new(directory.0.join(format!("{i}-{has_function}.nmdb"))).class(class(body));
+            let mut database = config(before.clone()).open()?;
+            database.write(|tx| {
                 for text in ["Rust databases", "A file in Rust", "Crème brûlée"] {
                     tx.create("Page")?.set("body", text)?;
                 }
                 Ok::<_, Error>(())
             })?;
-            assert!(count(&realm, "rust").is_err());
-            drop(realm);
+            assert!(count(&database, "rust").is_err());
+            drop(database);
             let mut new = config(body().indexed().full_text()).schema_version(1);
             if has_function {
                 new = new.migration(|_, _| Ok(()));
             }
             // The second time, the index is there.
             for more in 0..2 {
-                let mut realm = new.open()?;
+                let mut database = new.open()?;
                 for (words, found) in [("rust", 2), ("rust -file", 1), ("data*", 1), ("creme", 1), ("rust creme", 0), ("new", more)] {
-                    assert_eq!(count(&realm, words)?, found, "{words}, {i}, {has_function}");
+                    assert_eq!(count(&database, words)?, found, "{words}, {i}, {has_function}");
                 }
-                realm.write(|tx| tx.create("Page")?.set("body", "something new").map(drop))?;
+                database.write(|tx| tx.create("Page")?.set("body", "something new").map(drop))?;
             }
         }
     }
     let wrong = Class::new("Page").property(Property::new("body", Type::Int).full_text());
-    assert!(Config::new(directory.0.join("wrong.realm")).class(wrong).open().is_err());
+    assert!(Config::new(directory.0.join("wrong.nmdb")).class(wrong).open().is_err());
     Ok(())
 }
 
@@ -843,24 +844,28 @@ fn aggregates() -> Result<()> {
         .property(Property::new("any", Type::Any))
         .property(Property::new("name", Type::String))
         .property(Property::new("sizes", Type::Int).list());
-    let mut realm = directory.config().class(class).open()?;
-    let nothing = |realm: &Realm, query: &str| -> Result<()> {
-        let sales = realm.query("Sale", query, &[])?;
+    let mut database = directory.config().class(class).open()?;
+    let nothing = |database: &Database, query: &str| -> Result<()> {
+        let sales = database.query("Sale", query, &[])?;
         assert_eq!((sales.min::<i64>("count")?, sales.max::<f64>("price")?, sales.average::<f64>("count")?), (None, None, None));
         assert_eq!(sales.sum::<i64>("count")?, 0);
         assert_eq!((sales.sum::<f64>("price")?, sales.sum::<nmdb::Decimal>("tax")?), (0.0, 0.into()));
         Ok(())
     };
-    nothing(&realm, "TRUEPREDICATE")?;
-    realm.write(|tx| {
+    nothing(&database, "TRUEPREDICATE")?;
+    database.write(|tx| {
         for (count, price, tax) in [(Some(3), 1.5, "0.10"), (None, 2.0, "0.20"), (Some(-1), 0.5, "0.30")] {
             tx.create("Sale")?.set("count", count)?.set("price", price)?.set("tax", tax.parse::<nmdb::Decimal>()?)?.set("any", tax)?;
         }
         Ok::<_, Error>(())
     })?;
-    nothing(&realm, "price > 100")?;
+    nothing(&database, "price > 100")?;
     // All objects, a query, and results in an order.
-    for sales in [realm.all("Sale")?, realm.query("Sale", "price > 0", &[])?, realm.query("Sale", "price > 0 SORT(price ASC)", &[])?] {
+    for sales in [
+        database.all("Sale")?,
+        database.query("Sale", "price > 0", &[])?,
+        database.query("Sale", "price > 0 SORT(price ASC)", &[])?,
+    ] {
         assert_eq!((sales.min("count")?, sales.max("count")?, sales.sum::<i64>("count")?), (Some(-1), Some(3), 2));
         assert_eq!((sales.average("count")?, sales.sum::<f64>("price")?), (Some(1.0), 4.0));
         assert_eq!(sales.sum::<nmdb::Decimal>("tax")?, "0.6".parse()?);
@@ -882,8 +887,8 @@ fn objects_of_collections() -> Result<()> {
         .property(Property::new("roles", link()).dictionary())
         .property(Property::new("any", Type::Any).list())
         .property(Property::new("ints", Type::Int).list());
-    let mut realm = directory.config().class(person()).class(team).open()?;
-    let team = realm.write(|tx| {
+    let mut database = directory.config().class(person()).class(team).open()?;
+    let team = database.write(|tx| {
         let ada = tx.create_with_key("Person", 1)?.set("name", "Ada")?.key();
         let alan = tx.create_with_key("Person", 2)?.set("name", "Alan")?.key();
         assert!(tx.find_mut("Person", 3)?.is_none());
@@ -903,7 +908,7 @@ fn objects_of_collections() -> Result<()> {
         assert_eq!((team.view().list("any")?.index_of(5)?, team.view().list("ints")?.index_of(6)?), (Some(3), None));
         Ok::<_, Error>(team.key())
     })?;
-    let team = realm.get(team)?.unwrap();
+    let team = database.get(team)?.unwrap();
     let name = |person: Result<nmdb::Object>| person?.get::<String>("name");
     assert_eq!(team.list("list")?.objects().map(name).collect::<Result<Vec<_>>>()?, ["Alan T.", "Ada", "Alan T."]);
     let mut set = team.set_of("set")?.objects().map(name).collect::<Result<Vec<_>>>()?;
@@ -921,8 +926,8 @@ fn objects_of_collections() -> Result<()> {
 #[test]
 fn deleting_what_a_query_finds() -> Result<()> {
     let directory = Directory::new("delete-where");
-    let mut realm = people(&directory);
-    realm.write(|tx| {
+    let mut database = people(&directory);
+    database.write(|tx| {
         assert_eq!(tx.delete_where("Person", "name BEGINSWITH $0 SORT(name ASC) LIMIT(1)", &["A".into()])?, 1);
         assert_eq!(tx.delete_where("Person", "name == 'Ada'", &[])?, 0);
         assert!(tx.delete_where("Person", "size == 1", &[]).is_err());
@@ -936,94 +941,94 @@ fn deleting_what_a_query_finds() -> Result<()> {
 fn copies_and_compacting() -> Result<()> {
     let directory = Directory::new("copies");
     let path = |name: &str| directory.0.join(name);
-    let mut realm = people(&directory);
-    realm.write_copy(path("copy.realm"), None)?;
-    realm.write_copy(path("secret.realm"), Some([7; 64]))?;
-    let before = std::fs::read(path("copy.realm")).unwrap();
-    assert!(realm.write_copy(path("copy.realm"), None).is_err());
-    assert_eq!(std::fs::read(path("copy.realm")).unwrap(), before);
-    assert!(realm.write_copy(path("nowhere/copy.realm"), None).is_err());
-    assert!(realm.write_copy(path("zero\0.realm"), None).is_err() && !path("zero").exists());
-    assert!(Config::new(path("secret.realm")).open().is_err());
-    for config in [Config::new(path("copy.realm")), Config::new(path("secret.realm")).encryption_key([7; 64])] {
+    let mut database = people(&directory);
+    database.write_copy(path("copy.nmdb"), None)?;
+    database.write_copy(path("secret.nmdb"), Some([7; 64]))?;
+    let before = std::fs::read(path("copy.nmdb")).unwrap();
+    assert!(database.write_copy(path("copy.nmdb"), None).is_err());
+    assert_eq!(std::fs::read(path("copy.nmdb")).unwrap(), before);
+    assert!(database.write_copy(path("nowhere/copy.nmdb"), None).is_err());
+    assert!(database.write_copy(path("zero\0.nmdb"), None).is_err() && !path("zero").exists());
+    assert!(Config::new(path("secret.nmdb")).open().is_err());
+    for config in [Config::new(path("copy.nmdb")), Config::new(path("secret.nmdb")).encryption_key([7; 64])] {
         assert_eq!(names(&config.open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Alan", "Grace"]);
     }
 
-    realm.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", &"a".repeat(1 << 20)).map(drop))?;
-    realm.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", "Ada").map(drop))?;
-    let size = || std::fs::metadata(path("test.realm")).unwrap().len();
+    database.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", &"a".repeat(1 << 20)).map(drop))?;
+    database.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", "Ada").map(drop))?;
+    let size = || std::fs::metadata(path("test.nmdb")).unwrap().len();
     let large = size();
     // Something else needs the file as it is.
-    let frozen = realm.freeze()?;
-    assert!(!realm.compact()?);
+    let frozen = database.freeze()?;
+    assert!(!database.compact()?);
     assert_eq!(frozen.all("Person")?.len()?, 3);
     drop(frozen);
-    let mut watch = realm.all("Person")?.watch()?;
-    realm.refresh()?;
-    assert!(!realm.compact()?);
+    let mut watch = database.all("Person")?.watch()?;
+    database.refresh()?;
+    assert!(!database.compact()?);
     watch.changes();
-    realm.write(|tx| tx.delete_where("Person", "name == 'Alan'", &[]))?;
-    realm.refresh()?;
+    database.write(|tx| tx.delete_where("Person", "name == 'Alan'", &[]))?;
+    database.refresh()?;
     assert_eq!(watch.changes()[0].deletions.len(), 1);
     drop(watch);
     let other = directory.config();
     let (sender, receiver) = std::sync::mpsc::channel::<()>();
     let (opened, wait) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let mut realm = other.open().unwrap();
-        realm.write(|tx| tx.create_with_key("Person", 9)?.set("name", "Barbara").map(drop)).unwrap();
+        let mut database = other.open().unwrap();
+        database.write(|tx| tx.create_with_key("Person", 9)?.set("name", "Barbara").map(drop)).unwrap();
         opened.send(()).unwrap();
         receiver.recv().unwrap_err();
     });
     wait.recv().unwrap();
-    // The realm goes to the newest version anyway.
-    assert!(!realm.compact()?);
-    assert_eq!(names(&realm, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Grace"]);
+    // The database goes to the newest version anyway.
+    assert!(!database.compact()?);
+    assert_eq!(names(&database, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Grace"]);
     drop(sender);
     thread.join().unwrap();
 
-    assert!(realm.compact()?);
+    assert!(database.compact()?);
     assert!(size() < large / 100, "{} bytes, and {large} before", size());
-    realm.write(|tx| tx.create_with_key("Person", 10)?.set("name", "Edsger").map(drop))?;
-    drop(realm);
+    database.write(|tx| tx.create_with_key("Person", 10)?.set("name", "Edsger").map(drop))?;
+    drop(database);
     assert_eq!(names(&directory.config().open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Edsger", "Grace"]);
     Ok(())
 }
 
-/// Not an own test: `waiting_for_others` runs it in another process, with the path of the realm.
+/// Not an own test: `waiting_for_others` runs it in another process, with the path of the database.
 #[test]
 fn write_in_another_process() -> Result<()> {
-    let Some(path) = std::env::var_os("REALM_TEST_WRITE") else { return Ok(()) };
-    let mut realm = Config::new(PathBuf::from(path)).open()?;
-    realm.write(|tx| tx.create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
+    let Some(path) = std::env::var_os("NMDB_TEST_WRITE") else { return Ok(()) };
+    let mut database = Config::new(PathBuf::from(path)).open()?;
+    database.write(|tx| tx.create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
 }
 
 #[test]
 fn waiting_for_others() -> Result<()> {
     let limit = Duration::from_secs(60);
     let directory = Directory::new("waiting");
-    let mut realm = people(&directory);
+    let mut database = people(&directory);
     // An own write is no change of another.
-    assert!(!realm.changed().wait(Duration::ZERO)?);
-    assert!(!realm.changed().wait(Duration::from_millis(50))?);
+    assert!(!database.changed().wait(Duration::ZERO)?);
+    assert!(!database.changed().wait(Duration::from_millis(50))?);
 
     // Another process.
-    let mut others = realm.query("Person", "name == 'Edsger'", &[])?.watch()?;
-    realm.refresh()?;
+    let mut others = database.query("Person", "name == 'Edsger'", &[])?.watch()?;
+    database.refresh()?;
     others.changes();
     let mut process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "write_in_another_process"])
-        .env("REALM_TEST_WRITE", directory.0.join("test.realm"))
+        .env("NMDB_TEST_WRITE", directory.0.join("test.nmdb"))
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    assert!(realm.changed().wait(limit)?);
+    assert!(database.changed().wait(limit)?);
     assert!(process.wait().unwrap().success());
-    // It waits for a version that is newer than the one of the realm, so it returns until that is refreshed.
-    assert!(realm.changed().wait(Duration::MAX)? && realm.find("Person", 4)?.is_none());
-    assert!(realm.refresh()?);
+    // It waits for a version that is newer than the one of the database, so it returns until that is refreshed.
+    assert!(database.changed().wait(Duration::MAX)? && database.find("Person", 4)?.is_none());
+    assert!(database.refresh()?);
     assert_eq!(others.changes()[0].insertions, [0]);
-    assert!(!realm.changed().wait(Duration::ZERO)?);
+    assert!(!database.changed().wait(Duration::ZERO)?);
 
     // Another thread, and a future. The waker must be called for each of many versions.
     struct Unpark(std::thread::Thread);
@@ -1037,15 +1042,15 @@ fn waiting_for_others() -> Result<()> {
     let config = directory.config();
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            let mut realm = config.open()?;
-            (10..60).try_for_each(|id| realm.write(|tx| tx.create_with_key("Person", id).map(|_| ())))
+            let mut database = config.open()?;
+            (10..60).try_for_each(|id| database.write(|tx| tx.create_with_key("Person", id).map(|_| ())))
         });
-        while realm.all("Person")?.len()? < 54 {
-            let mut changed = pin!(realm.changed());
+        while database.all("Person")?.len()? < 54 {
+            let mut changed = pin!(database.changed());
             while changed.as_mut().poll(&mut context)?.is_pending() {
                 std::thread::park_timeout(limit);
             }
-            assert!(realm.refresh()?);
+            assert!(database.refresh()?);
         }
         writer.join().unwrap()
     })

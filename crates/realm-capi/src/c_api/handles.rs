@@ -11,20 +11,20 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use crate::object_store::results::Results;
-use crate::object_store::shared_realm::{RealmRef, WeakRealmRef};
-use crate::object_store::thread_safe_reference::{RealmReference, ResultsReference};
+use crate::object_store::shared_database::{DatabaseRef, WeakDatabaseRef};
+use crate::object_store::thread_safe_reference::{DatabaseReference, ResultsReference};
 use crate::query::q::Query;
 
 /// `realm_t`
-pub(crate) type RealmHandle = Handle<RealmRef>;
+pub(crate) type RealmHandle = Handle<DatabaseRef>;
 
-impl Handle<RealmRef> {
-    pub(super) fn realm(&self) -> &RealmRef {
+impl Handle<DatabaseRef> {
+    pub(super) fn database(&self) -> &DatabaseRef {
         &self.value
     }
 }
 
-impl Content for RealmRef {
+impl Content for DatabaseRef {
     fn clone_handle(&self) -> OwnedHandle {
         Handle::new(self.clone()).into()
     }
@@ -38,11 +38,11 @@ impl Content for RealmRef {
     }
 
     fn reference(&self) -> OwnedHandle {
-        Handle::new(RealmReference::new(self)).into()
+        Handle::new(DatabaseReference::new(self)).into()
     }
 }
 
-impl Content for RealmReference {}
+impl Content for DatabaseReference {}
 
 /// `realm_query_t`
 pub(crate) type QueryHandle = Handle<QueryContent>;
@@ -51,14 +51,14 @@ pub(crate) struct QueryContent {
     /// `realm_query_find_first` changes the ordering in it, and `realm_results_filter` takes its conditions. A query of a
     /// frozen realm is for all threads.
     query: RwLock<Query>,
-    pub(super) realm: WeakRealmRef,
+    pub(super) realm: WeakDatabaseRef,
     pub(super) ordering: Option<Arc<DescriptorOrdering>>,
     /// What `realm_query_get_description()` returned last. It ends with a NUL.
     pub(super) description: RefCell<Vec<u8>>,
 }
 
 impl QueryContent {
-    pub(super) fn new(query: Query, ordering: Option<Arc<DescriptorOrdering>>, realm: WeakRealmRef) -> Self {
+    pub(super) fn new(query: Query, ordering: Option<Arc<DescriptorOrdering>>, realm: WeakDatabaseRef) -> Self {
         QueryContent { query: RwLock::new(query), realm, ordering, description: RefCell::default() }
     }
 

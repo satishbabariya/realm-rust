@@ -146,7 +146,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &D
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
         let obj = dict.value.insert_embedded(string_key(&key)).or_throw(); // Throws
-        Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws
+        Some(ObjectHandle::for_object(dict.value.database(), obj)) // Throws
     })
 }
 
@@ -228,7 +228,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: 
         if obj.table_ref().is_null() {
             return None;
         }
-        Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws
+        Some(ObjectHandle::for_object(dict.value.database(), obj)) // Throws
     })
 }
 

@@ -22,7 +22,7 @@ use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
 use crate::object_store::results::Results;
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_database::DatabaseRef;
 use crate::object_store::thread_safe_reference::ObjectReference;
 use crate::object_store::values::{check_value_assignable_in, type_mismatch, with_class};
 use crate::table::columns::get_link_target;
@@ -60,7 +60,7 @@ impl Handle<Object> {
     ///
     /// # Safety
     /// `obj` must be an object of `realm`.
-    pub(super) unsafe fn for_object(realm: &RealmRef, obj: Obj) -> Box<Self> {
+    pub(super) unsafe fn for_object(realm: &DatabaseRef, obj: Obj) -> Box<Self> {
         Self::new(Object::new(realm, obj)) // Throws
     }
 }
@@ -100,7 +100,7 @@ pub(crate) extern "C-unwind" fn realm_object_from_thread_safe_reference(
 ) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         let reference: &ObjectReference = reference.and_then(AnyHandle::get).unwrap_or_else(|| throw_tsr_mismatch());
-        Some(ObjectHandle::new(reference.resolve(realm.realm()))) // Throws
+        Some(ObjectHandle::new(reference.resolve(realm.database()))) // Throws
     })
 }
 
@@ -115,7 +115,7 @@ fn col_type(col: i64) -> i64 {
 
 /// `rlm.read_group().get_table(key)`. Throws if there is no such table.
 fn table_ref_of(realm: &RealmHandle, key: u32) -> TableRef {
-    realm.realm().transaction().group().table_ref(key) // Throws
+    realm.database().transaction().group().table_ref(key) // Throws
 }
 
 /// `*rlm.read_group().get_table(key)`
@@ -126,7 +126,7 @@ fn table_of(realm: &RealmHandle, key: u32) -> &Table {
 /// `throw PropertyTypeMismatch{schema.name, column_name}`
 #[cold]
 fn throw_type_mismatch(object: &Object, table: &Table, col: i64) -> ! {
-    type_mismatch(object.realm(), table, col).throw()
+    type_mismatch(object.database(), table, col).throw()
 }
 
 /// The values of an argument that points to `len` of them.
@@ -176,7 +176,7 @@ pub(crate) extern "C-unwind" fn realm_get_object(realm: &RealmHandle, class: u32
     wrap_err(|| {
         let obj = table_of(realm, class).clusters.get(key); // Throws
         // SAFETY: the object is one of this realm.
-        Some(unsafe { ObjectHandle::for_object(realm.realm(), obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(realm.database(), obj) }) // Throws
     })
 }
 
@@ -194,7 +194,8 @@ pub(crate) extern "C-unwind" fn realm_object_get_parent(
         }
         if let Some(parent) = parent {
             // SAFETY: the parent is in the same realm.
-            parent.write(unsafe { ObjectHandle::for_object(object.value.realm(), obj) }); // Throws
+            parent.write(unsafe { ObjectHandle::for_object(object.value.database(), obj) });
+            // Throws
         }
         true
     })
@@ -226,7 +227,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
         let key = if is_possible { find_primary_key(table, pk) } else { NULL_OBJ_KEY }; // Throws
         put(out_found, key != NULL_OBJ_KEY);
         // SAFETY: the object is one of this realm.
-        (key != NULL_OBJ_KEY).then(|| unsafe { ObjectHandle::for_object(realm.realm(), table.clusters.get(key)) }) // Throws
+        (key != NULL_OBJ_KEY).then(|| unsafe { ObjectHandle::for_object(realm.database(), table.clusters.get(key)) })
+        // Throws
     })
 }
 
@@ -235,7 +237,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
 pub(crate) extern "C-unwind" fn realm_object_find_all(realm: &RealmHandle, class: u32) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         let table = table_ref_of(realm, class); // Throws
-        Some(Handle::new(Results::of_table(realm.realm(), table))) // Throws
+        Some(Handle::new(Results::of_table(realm.database(), table))) // Throws
     })
 }
 
@@ -245,13 +247,13 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
     wrap_err(|| {
         let table = table_of(realm, class); // Throws
         if get_primary_key_column(table) != NULL_COL_KEY {
-            let name = with_class(realm.realm(), class, |class| class.name.to_vec()).or_throw(); // Throws
+            let name = with_class(realm.database(), class, |class| class.name.to_vec()).or_throw(); // Throws
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(&name)]);
         }
         let obj = create_object(table, NULL_OBJ_KEY, &[]).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
-        Some(unsafe { ObjectHandle::for_object(realm.realm(), obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(realm.database(), obj) }) // Throws
     })
 }
 
@@ -260,7 +262,7 @@ fn get_or_create(realm: &RealmHandle, table: &Table, pk: &Mixed) -> (Box<ObjectH
     let mut created = false;
     let obj = create_object_with_primary_key(table, pk, Some(&mut created)).or_throw(); // Throws
     // SAFETY: the table is one of this realm.
-    (unsafe { ObjectHandle::for_object(realm.realm(), obj) }, created) // Throws
+    (unsafe { ObjectHandle::for_object(realm.database(), obj) }, created) // Throws
 }
 
 /// `realm_object_t* realm_object_create_with_primary_key(realm_t*, realm_class_key_t, realm_value_t pk)`:
@@ -279,7 +281,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_create_with_primary_key(
         let pk = unsafe { from_capi(pk) };
         let (object, created) = get_or_create(realm, table_of(realm, class), &pk); // Throws
         if !created {
-            let transaction = realm.realm().transaction();
+            let transaction = realm.database().transaction();
             throw_object_already_exists(class_name_of(transaction.group().table_name(class)), &pk); // Throws
         }
         Some(object)
@@ -378,7 +380,7 @@ pub(crate) extern "C-unwind" fn realm_object_resolve_in(
         let mut found = None;
         catch_resolve_errors(|| {
             // SAFETY: the realm of a handle is alive.
-            let frozen = object.value.freeze(realm.realm()); // Throws
+            let frozen = object.value.freeze(realm.database()); // Throws
             if frozen.is_valid() {
                 found = Some(ObjectHandle::new(frozen));
             }
@@ -513,7 +515,8 @@ fn set_values<'a>(object: &Object, values: impl Iterator<Item = (i64, Mixed<'a>)
         if col & COL_ATTR_COLLECTION != 0 {
             throw_type_mismatch(object, table, col);
         }
-        check_value_assignable_in(object.realm(), table, col, &value).or_throw(); // Throws
+        check_value_assignable_in(object.database(), table, col, &value).or_throw();
+        // Throws
     }
     for (col, value) in values {
         obj.set_value(col, value, is_default).or_throw(); // Throws
@@ -592,7 +595,8 @@ pub(crate) extern "C-unwind" fn realm_set_embedded(object: &ObjectHandle, proper
         object.value.verify_attached(); // Throws
         let embedded = object.value.obj().create_and_set_linked(property, false).or_throw(); // Throws
         // SAFETY: the embedded object is in the same realm.
-        Some(unsafe { ObjectHandle::for_object(object.value.realm(), embedded) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(object.value.database(), embedded) })
+        // Throws
     })
 }
 
@@ -604,13 +608,15 @@ pub(crate) extern "C-unwind" fn realm_get_linked_object(object: &ObjectHandle, p
         object.value.verify_attached(); // Throws
         let linked = object.value.obj().linked(property); // Throws
         // SAFETY: the linked object is in the same realm.
-        linked.truthy().then(|| unsafe { ObjectHandle::for_object(object.value.realm(), linked) }) // Throws
+        linked.truthy().then(|| unsafe { ObjectHandle::for_object(object.value.database(), linked) })
+        // Throws
     })
 }
 
 /// A new handle for the collection at a property of an object that exists.
 fn new_collection<T: Accessor + Content>(object: &Object, property: i64) -> Option<Box<CollectionHandle<T>>> {
-    Some(CollectionHandle::new(Collection::of_object(object.realm(), object.obj(), property))) // Throws
+    Some(CollectionHandle::new(Collection::of_object(object.database(), object.obj(), property)))
+    // Throws
 }
 
 /// `realm_list_t* realm_set_list(realm_object_t*, realm_property_key_t)`

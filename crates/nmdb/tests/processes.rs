@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nmdb::{Class, Config, Error, Property, Realm, Result, Type};
+use nmdb::{Class, Config, Database, Error, Property, Result, Type};
 
 const PATH: &str = "NMDB_TEST_PROCESSES_PATH";
 const WRITERS: i64 = 4;
@@ -21,15 +21,15 @@ fn config(path: &Path, key: Option<[u8; 64]>) -> Config {
 }
 
 /// Each number has as many entries as it says, in every version.
-fn check(realm: &Realm) -> Result<i64> {
+fn check(database: &Database) -> Result<i64> {
     let mut sum = 0;
-    for writer in realm.all("Writer")?.iter() {
+    for writer in database.all("Writer")?.iter() {
         let writer = writer?;
         let (id, written) = (writer.get::<i64>("id")?, writer.get::<i64>("written")?);
-        assert_eq!(realm.query("Entry", "writer == $0", &[id.into()])?.len()? as i64, written);
+        assert_eq!(database.query("Entry", "writer == $0", &[id.into()])?.len()? as i64, written);
         sum += written;
     }
-    assert_eq!(realm.all("Entry")?.len()? as i64, sum);
+    assert_eq!(database.all("Entry")?.len()? as i64, sum);
     Ok(sum)
 }
 
@@ -40,15 +40,15 @@ fn write_until_killed() {
     let (what, path) = argument.split_once('=').unwrap();
     let (id, key) = (what[1..].parse::<i64>().unwrap(), what.starts_with('e').then_some([7; 64]));
     let work = || -> Result<()> {
-        let mut realm = config(path.as_ref(), key).open()?;
+        let mut database = config(path.as_ref(), key).open()?;
         for number in 0.. {
-            realm.write(|tx| {
+            database.write(|tx| {
                 tx.find_or_create("Writer", id)?.0.add("written", 1)?;
                 let text = "entry ".repeat(1 + number % 50);
                 tx.create("Entry")?.set("writer", id)?.set("text", &*text).map(drop)
             })?;
             if number % 16 == 0 {
-                check(&realm)?;
+                check(&database)?;
             }
         }
         Ok(())
@@ -72,7 +72,7 @@ fn start(path: &Path, id: i64, is_encrypted: bool) -> Child {
 fn kill_writers(name: &str, is_encrypted: bool) -> Result<()> {
     let directory: PathBuf = std::env::temp_dir().join(format!("nmdb-processes-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("test.realm");
+    let path = directory.join("test.nmdb");
     let key = is_encrypted.then_some([7; 64]);
     drop(config(&path, key).open()?);
 
@@ -104,12 +104,12 @@ fn kill_writers(name: &str, is_encrypted: bool) -> Result<()> {
         writer.kill().unwrap();
         writer.wait().unwrap();
     }
-    let mut realm = config(&path, key).open()?;
-    let sum = check(&realm)?;
-    realm.write(|tx| tx.delete_all("Entry"))?;
-    assert!(realm.compact()? && realm.all("Entry")?.is_empty()?);
+    let mut database = config(&path, key).open()?;
+    let sum = check(&database)?;
+    database.write(|tx| tx.delete_all("Entry"))?;
+    assert!(database.compact()? && database.all("Entry")?.is_empty()?);
     println!("{sum} commits");
-    drop(realm);
+    drop(database);
     std::fs::remove_dir_all(&directory).unwrap();
     Ok::<_, Error>(())
 }

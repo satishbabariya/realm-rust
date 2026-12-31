@@ -92,7 +92,7 @@ impl<'a> CopyReplication<'a> {
         self.current.table.expect("there is a current table")
     }
 
-    /// `get_table_in_destination_realm()`: the one with the name of the current table.
+    /// `get_table_in_destination_database()`: the one with the name of the current table.
     fn destination_table(&mut self) -> &'a Table {
         let source = self.source_table();
         if let Some(&table) = self.tables.get(&core::ptr::from_ref(source)) {
@@ -109,7 +109,7 @@ impl<'a> CopyReplication<'a> {
         table.unchecked()
     }
 
-    /// `get_colkey_in_destination_realm(col_key)`: the key of the column with the same name.
+    /// `get_colkey_in_destination_database(col_key)`: the key of the column with the same name.
     fn destination_column(&mut self, col_key: i64) -> i64 {
         let name = self.source_table().column_name(col_key);
         self.destination_table().column_key(name) // Throws

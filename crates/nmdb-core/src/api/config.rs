@@ -1,4 +1,4 @@
-//! How to open a realm, and the classes in it.
+//! How to open a database, and the classes in it.
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -6,12 +6,12 @@ use std::sync::{Arc, Once};
 
 use super::changed::{OneThread, Signal};
 use super::error::{attempt, Error, Result};
-use super::realm::{Migration, Realm, View};
 use crate::logger::{level, set_default_level, LogCategory};
 use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::config::MigrationFunction;
-use crate::object_store::shared_realm::{Realm as CoreRealm, RealmConfig, RealmRef};
+use crate::object_store::shared_database::config::MigrationFunction;
+use crate::object_store::shared_database::{Database as CoreDatabase, DatabaseConfig, DatabaseRef};
+use super::database::{Migration, Database, View};
 
 /// The type of a property.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,7 +169,7 @@ impl Class {
     }
 }
 
-/// How to open a realm.
+/// How to open a database.
 #[derive(Clone)]
 pub struct Config {
     path: PathBuf,
@@ -186,7 +186,7 @@ impl Config {
         Config { path: path.as_ref().into(), classes: Vec::new(), version: 0, encryption_key: None, in_memory: false, migration: None }
     }
 
-    /// Adds a class. Without any, the realm has those that are in the file.
+    /// Adds a class. Without any, the database has those that are in the file.
     pub fn class(mut self, class: Class) -> Self {
         self.classes.push(class);
         self
@@ -204,13 +204,13 @@ impl Config {
         self
     }
 
-    /// The data is gone when the last realm for the path is closed.
+    /// The data is gone when the last database for the path is closed.
     pub fn in_memory(mut self) -> Self {
         self.in_memory = true;
         self
     }
 
-    /// What to do when the file has a lower version of the classes. It gets the realm as it was, and the one with the new classes.
+    /// What to do when the file has a lower version of the classes. It gets the database as it was, and the one with the new classes.
     /// The file does not change if it fails.
     ///
     /// Properties of the same name and type keep their values without this.
@@ -218,27 +218,27 @@ impl Config {
     where
         F: Fn(&View, &mut Migration) -> Result<()> + Send + Sync + 'static,
     {
-        self.migration = Some(Arc::new(move |old: &RealmRef, new: &RealmRef, _: &Arc<Schema>| {
+        self.migration = Some(Arc::new(move |old: &DatabaseRef, new: &DatabaseRef, _: &Arc<Schema>| {
             let old = View::new(old.clone());
             Migration::run(new.clone(), |new| migrate(&old, new)).map_err(Error::into_core)
         }));
         self
     }
 
-    /// Opens the realm. Only warnings and errors that no function returns are written to `stderr`.
-    pub fn open(&self) -> Result<Realm> {
+    /// Opens the database. Only warnings and errors that no function returns are written to `stderr`.
+    pub fn open(&self) -> Result<Database> {
         static QUIET: Once = Once::new();
         // The core would also tell when it makes the file smaller, for example.
-        QUIET.call_once(|| set_default_level(LogCategory::Realm, level::WARN));
+        QUIET.call_once(|| set_default_level(LogCategory::Database, level::WARN));
         let signal = Arc::new(Signal::default());
-        let mut config = RealmConfig {
+        let mut config = DatabaseConfig {
             path: self.path.as_os_str().as_bytes().into(),
             encryption_key: self.encryption_key.as_ref().map(|key| key.to_vec()).unwrap_or_default(),
             in_memory: self.in_memory,
             // Other processes only hear of a write if this is on.
             automatic_change_notifications: true,
             scheduler: Some(Arc::new(OneThread::new(signal.clone()))),
-            ..RealmConfig::default()
+            ..DatabaseConfig::default()
         };
         if !self.classes.is_empty() {
             config.schema = Some(Schema::from(self.classes.iter().map(Class::to_core).collect::<Vec<_>>()));
@@ -246,9 +246,9 @@ impl Config {
             config.migration_function = self.migration.clone();
         }
         attempt(|| {
-            let realm = CoreRealm::open(config).map_err(Error::of)?;
-            realm.transaction(); // Throws
-            Ok(Realm::new(realm, signal))
+            let database = CoreDatabase::open(config).map_err(Error::of)?;
+            database.transaction(); // Throws
+            Ok(Database::new(database, signal))
         })?
     }
 }

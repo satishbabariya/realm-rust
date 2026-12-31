@@ -1,4 +1,4 @@
-//! `InterRealmValueConverter` for the lists and dictionaries that a `Mixed` can be.
+//! `InterDatabaseValueConverter` for the lists and dictionaries that a `Mixed` can be.
 
 use crate::error::OrThrow;
 use super::{compare, nested_type, ValueConverter};

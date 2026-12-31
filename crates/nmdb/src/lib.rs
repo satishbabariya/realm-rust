@@ -1,6 +1,6 @@
 //! nmdb is a database in one file, with objects, links and queries. It reads and writes the files of Realm, but is an independent project.
 //!
-//! What reads a realm borrows it, and what changes it needs it alone. So the compiler rules out what other SDKs check when the
+//! What reads a database borrows it, and what changes it needs it alone. So the compiler rules out what other SDKs check when the
 //! program runs: an object that is used after a write that could have deleted it, or a text that is not in the file any more.
 //!
 //! ```no_run
@@ -11,14 +11,14 @@
 //!     .primary_key("id", Type::Int)
 //!     .property(Property::new("name", Type::String).indexed())
 //!     .property(Property::new("friends", Type::Link("Person".into())).list());
-//! let mut realm = Config::new("people.realm").class(person).open()?;
+//! let mut database = Config::new("people.nmdb").class(person).open()?;
 //!
-//! realm.write(|tx| {
+//! database.write(|tx| {
 //!     tx.create_with_key("Person", 1)?.set("name", "Ada")?;
 //!     Ok(())
 //! })?;
 //!
-//! for person in &realm.query("Person", "name BEGINSWITH $0 SORT(name ASC)", &["A".into()])? {
+//! for person in &database.query("Person", "name BEGINSWITH $0 SORT(name ASC)", &["A".into()])? {
 //!     println!("{}", person?.get::<&str>("name")?);
 //! }
 //! # Ok(())
@@ -28,15 +28,15 @@
 //! A property of [`Type::Any`] can have a list or a dictionary as its value, and these can have others in them:
 //!
 //! ```no_run
-//! # fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
-//! realm.write(|tx| {
+//! # fn f(database: &mut nmdb::Database) -> nmdb::Result<()> {
+//! database.write(|tx| {
 //!     let mut page = tx.create("Page")?;
 //!     let mut content = page.set_dictionary("content")?;
 //!     content.insert("title", "Rust")?;
 //!     content.insert_list("authors")?.push("Ada")?;
 //!     Ok::<_, nmdb::Error>(())
 //! })?;
-//! let pages = realm.query("Page", "content.authors[0] == 'Ada'", &[])?;
+//! let pages = database.query("Page", "content.authors[0] == 'Ada'", &[])?;
 //! # Ok(())
 //! # }
 //! ```
@@ -44,10 +44,10 @@
 //! A program that shows data can ask for what changed since the last time. The changes of other threads and processes are in it too:
 //!
 //! ```no_run
-//! # fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
-//! let mut watch = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
-//! realm.changed().wait(std::time::Duration::from_secs(60))?; // or `realm.changed().await?`
-//! realm.refresh()?;
+//! # fn f(database: &mut nmdb::Database) -> nmdb::Result<()> {
+//! let mut watch = database.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+//! database.changed().wait(std::time::Duration::from_secs(60))?; // or `database.changed().await?`
+//! database.refresh()?;
 //! for changes in watch.changes() {
 //!     println!("new rows: {:?}, rows that are gone: {:?}", changes.insertions, changes.deletions);
 //! }
@@ -60,7 +60,7 @@
 //! ```no_run
 //! # fn f(config: nmdb::Config) -> nmdb::Result<()> {
 //! match config.open() {
-//!     Ok(realm) => println!("{} people", realm.all("Person")?.len()?),
+//!     Ok(database) => println!("{} people", database.all("Person")?.len()?),
 //!     Err(error) if error.kind() == nmdb::ErrorKind::WrongKey => println!("This is not the right password."),
 //!     Err(error) => return Err(error),
 //! }
@@ -74,11 +74,11 @@ pub use nmdb_core::api::*;
 
 /// What the compiler must reject.
 ///
-/// Results that are used after the realm went to another version:
+/// Results that are used after the database went to another version:
 /// ```compile_fail,E0502
-/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
-///     let all = realm.all("Person")?;
-///     realm.refresh()?;
+/// fn f(database: &mut nmdb::Database) -> nmdb::Result<()> {
+///     let all = database.all("Person")?;
+///     database.refresh()?;
 ///     all.len()?;
 ///     Ok(())
 /// }
@@ -102,8 +102,8 @@ pub use nmdb_core::api::*;
 /// ```
 /// A text that leaves the transaction:
 /// ```compile_fail
-/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<&str> {
-///     realm.write(|tx| tx.find("Person", 1)?.unwrap().get("name"))
+/// fn f(database: &mut nmdb::Database) -> nmdb::Result<&str> {
+///     database.write(|tx| tx.find("Person", 1)?.unwrap().get("name"))
 /// }
 /// ```
 /// Two objects that can change at the same time:
@@ -116,11 +116,11 @@ pub use nmdb_core::api::*;
 ///     Ok(())
 /// }
 /// ```
-/// A realm that changes while something waits for the next version:
+/// A database that changes while something waits for the next version:
 /// ```compile_fail,E0502
-/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<bool> {
-///     let changed = realm.changed();
-///     realm.refresh()?;
+/// fn f(database: &mut nmdb::Database) -> nmdb::Result<bool> {
+///     let changed = database.changed();
+///     database.refresh()?;
 ///     changed.wait(std::time::Duration::MAX)
 /// }
 /// ```
@@ -132,12 +132,12 @@ pub use nmdb_core::api::*;
 ///     authors.push("Ada")
 /// }
 /// ```
-/// A realm that goes to another thread:
+/// A database that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
-/// f::<nmdb::Realm>();
+/// f::<nmdb::Database>();
 /// ```
-/// An object of a frozen realm that goes to another thread:
+/// An object of a frozen database that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
 /// f::<nmdb::Frozen>();

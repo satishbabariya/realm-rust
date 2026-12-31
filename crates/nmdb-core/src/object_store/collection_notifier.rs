@@ -2,7 +2,7 @@
 //! results of a query, and gives that to callbacks.
 //!
 //! A [`Notifier`] is used on two threads. The coordinator runs it on its worker thread. There it reads its own
-//! transaction, which only the [`Worker`] has. The thread of the `Realm` adds and removes callbacks, and calls them.
+//! transaction, which only the [`Worker`] has. The thread of the `Database` adds and removes callbacks, and calls them.
 //!
 //! In C++ this is a class, from which those for the kinds of source are derived. Here they implement [`Source`].
 
@@ -22,7 +22,7 @@ use super::deep_change_checker::{find_related_tables, Changes, DeepChangeChecker
 use super::index_set::IndexSet;
 use super::object_changeset::ObjectChangeSet;
 use super::results_notifier::Delivery;
-use super::shared_realm::{Realm, RealmRef, VersionId};
+use super::shared_database::{Database, DatabaseRef, VersionId};
 use crate::db::txn::TransactionRef;
 use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
@@ -137,7 +137,7 @@ pub(super) trait Source {
     /// `run()`: finds out what changed.
     fn run(&mut self, transaction: &Transaction, run: Run<'_>);
 
-    /// `do_prepare_handover(transaction)`: gives results to the thread of the `Realm`.
+    /// `do_prepare_handover(transaction)`: gives results to the thread of the `Database`.
     fn prepare_handover(&mut self, _transaction: &Transaction, _delivery: &Delivery) {}
 }
 
@@ -182,9 +182,9 @@ impl<'a> Run<'a> {
         RunLogger { notifier: self.notifier, name, start: Instant::now() }
     }
 
-    /// Whether the realm is still in use.
-    pub(super) fn has_realm(&self) -> bool {
-        lock(&self.notifier.realm).is_some()
+    /// Whether the database is still in use.
+    pub(super) fn has_database(&self) -> bool {
+        lock(&self.notifier.database).is_some()
     }
 }
 
@@ -330,7 +330,7 @@ struct RegisteredCallback {
     function: Callback,
     /// The changes that the worker found since the last delivery.
     accumulated_changes: CollectionChangeBuilder,
-    /// Those that the thread of the `Realm` has taken from there.
+    /// Those that the thread of the `Database` has taken from there.
     changes_to_deliver: CollectionChangeBuilder,
     /// Without key paths each change counts. With an empty array, the changes in objects do not.
     key_paths: Option<KeyPathArray>,
@@ -394,7 +394,7 @@ struct Worker {
 /// `CollectionNotifier`
 pub(crate) struct Notifier {
     /// Until the owner of the notifier is gone.
-    realm: Mutex<Option<RealmRef>>,
+    database: Mutex<Option<DatabaseRef>>,
     is_alive: AtomicBool,
     has_run: AtomicBool,
     has_callbacks: AtomicBool,
@@ -407,7 +407,7 @@ pub(crate) struct Notifier {
 }
 
 // SAFETY: what is not safe to use on any thread is
-// - the realm, whose reference count is atomic, and which is used on its own thread, or while its version is read,
+// - the database, whose reference count is atomic, and which is used on its own thread, or while its version is read,
 // - the transactions and accessors of `worker` and `delivery`, which are used by one thread at a time because of the
 //   mutexes. Nothing else has them, except for the transaction of the coordinator, which its worker uses as well,
 // - the logger, which must be usable on all threads.
@@ -424,12 +424,12 @@ pub(super) struct NewSource {
 impl Notifier {
     /// `describe` makes the text that is in messages about the source. `message` is one about the creation.
     pub(super) fn new(
-        realm: &RealmRef,
+        database: &DatabaseRef,
         create: impl FnOnce(&Transaction) -> NewSource,
         describe: impl FnOnce(&NotificationLogger) -> Option<Vec<u8>>,
         message: &CStr,
     ) -> Arc<Notifier> {
-        let transaction = realm.current_transaction().expect("the database has a transaction");
+        let transaction = database.current_transaction().expect("the database has a transaction");
         let logger = NotificationLogger::new(&transaction);
         let description = logger.as_ref().and_then(describe); // Throws
         if let (Some(logger), Some(description)) = (&logger, &description) {
@@ -437,7 +437,7 @@ impl Notifier {
         }
         let NewSource { source, delivery } = create(&transaction); // Throws
         Arc::new(Notifier {
-            realm: Mutex::new(Some(realm.clone())),
+            database: Mutex::new(Some(database.clone())),
             is_alive: AtomicBool::new(true),
             has_run: AtomicBool::new(false),
             has_callbacks: AtomicBool::new(false),
@@ -480,8 +480,8 @@ impl Notifier {
 
     /// `add_callback(callback, key_paths)`
     pub(crate) fn add_callback(self: &Arc<Self>, function: Callback, key_paths: Option<KeyPathArray>) -> NotificationToken {
-        let realm = lock(&self.realm).clone().expect("the notifier is in use");
-        realm.verify_thread(); // Throws
+        let database = lock(&self.database).clone().expect("the notifier is in use");
+        database.verify_thread(); // Throws
         let mut callbacks = lock(&self.callbacks);
         // If we're adding a callback with a keypath filter or if previously all callbacks had filters but this one
         // doesn't we will need to recalculate the related tables on the background thread.
@@ -500,7 +500,7 @@ impl Notifier {
         });
         if callbacks.index == NONE {
             // Don't need to wake up if we're already sending notifications
-            realm.coordinator().wake_up_notifier_worker(); // Throws
+            database.coordinator().wake_up_notifier_worker(); // Throws
             self.has_callbacks.store(true, Ordering::SeqCst);
         }
         drop(callbacks);
@@ -528,16 +528,16 @@ impl Notifier {
 
     /// `unregister()`: the owner of the notifier is gone. The coordinator removes the notifier later.
     fn unregister(&self) {
-        // The realm is dropped without the lock.
-        let realm = lock(&self.realm).take();
+        // The database is dropped without the lock.
+        let database = lock(&self.database).take();
         self.is_alive.store(false, Ordering::Release);
-        drop(realm);
+        drop(database);
     }
 
     // --- for the coordinator, which has its mutex locked, except in `run` and `after_advance` ---
 
-    pub(crate) fn is_for_realm(&self, realm: &Realm) -> bool {
-        lock(&self.realm).as_ref().is_some_and(|this| core::ptr::eq(&**this, realm))
+    pub(crate) fn is_for_database(&self, database: &Database) -> bool {
+        lock(&self.database).as_ref().is_some_and(|this| core::ptr::eq(&**this, database))
     }
 
     pub(crate) fn version(&self) -> VersionId {
@@ -552,7 +552,7 @@ impl Notifier {
         worker.transaction = None;
     }
 
-    /// `set_initial_transaction(other_notifiers)`: the notifier stops to use the transaction of the realm.
+    /// `set_initial_transaction(other_notifiers)`: the notifier stops to use the transaction of the database.
     pub(crate) fn set_initial_transaction(&self, others: &[Arc<Notifier>]) {
         let version = self.version();
         let same_version = others.iter().find(|other| other.version() == version);
@@ -633,14 +633,14 @@ impl Notifier {
 
     /// `package_for_delivery()`: false if there is nothing to deliver.
     pub(crate) fn package_for_delivery(&self) -> bool {
-        // The realm must not change while this uses it.
-        if !self.delivery.prepare_to_deliver(lock(&self.realm).as_ref(), self.is_alive()) {
+        // The database must not change while this uses it.
+        if !self.delivery.prepare_to_deliver(lock(&self.database).as_ref(), self.is_alive()) {
             return false; // Throws
         }
         let mut callbacks = lock(&self.callbacks);
         for callback in &mut callbacks.list {
             // `changes_to_deliver` will normally be empty here. If it's non-empty then that means this was called
-            // multiple times without the notification actually being delivered, which can happen if the Realm was
+            // multiple times without the notification actually being delivered, which can happen if the Database was
             // refreshed from within a notification callback.
             callback.changes_to_deliver.merge(core::mem::take(&mut callback.accumulated_changes));
         }
@@ -677,9 +677,9 @@ impl Notifier {
 
     // --- for `Results` ---
 
-    /// The results that the worker found, for the transaction of the realm.
+    /// The results that the worker found, for the transaction of the database.
     pub(super) fn delivery(&self) -> (&Delivery, Option<TransactionRef>) {
-        (&self.delivery, lock(&self.realm).as_ref().and_then(|realm| realm.current_transaction()))
+        (&self.delivery, lock(&self.database).as_ref().and_then(|database| database.current_transaction()))
     }
 }
 
