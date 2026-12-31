@@ -124,6 +124,9 @@ impl Folded {
         if text.iter().zip(&self.lower).zip(&self.upper).any(|((c, lower), upper)| lower != c && upper != c) {
             return false;
         }
+        if text.is_ascii() {
+            return true; // Each byte is a character.
+        }
         // ...then one whole UTF-8 character at a time.
         let mut i = 0;
         while i != text.len() {

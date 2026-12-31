@@ -54,18 +54,67 @@ pub fn widen(payload: &mut [u8], old_width: u8, new_width: u8, size: usize, gap:
     }
 }
 
+/// A read-only view of an array's elements.
+#[derive(Clone, Copy)]
+pub struct Elements<'a> {
+    payload: &'a [u8],
+    width: u8,
+    len: usize,
+}
+
+impl<'a> Elements<'a> {
+    /// `payload` must hold at least `len` elements of `width` bits; an access beyond it panics.
+    #[inline]
+    pub fn new(payload: &'a [u8], width: u8, len: usize) -> Self {
+        Elements { payload, width, len }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn get(&self, ndx: usize) -> u64 {
+        assert!(ndx < self.len);
+        get(self.payload, self.width, ndx)
+    }
+
+    /// The first element for which `go_right` is false. It gets each element and
+    /// `value`, as signed integers if the width is below 8, as C++ compares them.
+    #[inline]
+    fn bound(&self, value: u64, unsigned: fn(u64, u64) -> bool, signed: fn(i64, i64) -> bool) -> usize {
+        let Elements { payload, width, len } = *self;
+        match width {
+            8 => partition_point(len, |i| unsigned(get(payload, 8, i), value)),
+            16 => partition_point(len, |i| unsigned(get(payload, 16, i), value)),
+            32 => partition_point(len, |i| unsigned(get(payload, 32, i), value)),
+            64 => partition_point(len, |i| unsigned(get(payload, 64, i), value)),
+            _ => partition_point(len, |i| signed(get(payload, width, i) as i64, value as i64)),
+        }
+    }
+
+    /// The index of the first element that is not below `value`. The array must be sorted.
+    pub fn lower_bound(&self, value: u64) -> usize {
+        self.bound(value, |v, value| v < value, |v, value| v < value)
+    }
+
+    /// The index of the first element above `value`. The array must be sorted.
+    pub fn upper_bound(&self, value: u64) -> usize {
+        self.bound(value, |v, value| v <= value, |v, value| v <= value)
+    }
+}
+
 /// The first index of a sorted array of `size` elements that `go_right` rejects.
 #[inline]
 pub fn partition_point(size: usize, go_right: impl Fn(usize) -> bool) -> usize {
     let (mut first, mut len) = (0, size);
     while len > 0 {
         let half = len / 2;
-        if go_right(first + half) {
-            first += half + 1;
-            len -= half + 1;
-        } else {
-            len = half;
-        }
+        let goes_right = go_right(first + half);
+        // No branches: the processor cannot predict them.
+        first += (half + 1) * usize::from(goes_right);
+        len = (len - 1 - half) * usize::from(goes_right) + half * usize::from(!goes_right);
     }
     first
 }

@@ -139,10 +139,8 @@ impl Columns {
         } else {
             let leaf = self.leaf.get().expect("the property has a leaf");
             let rows = (leaf.len() - index).min(CHUNK_SIZE);
-            destination.init(false, rows);
-            for t in 0..rows {
-                destination.set_typed(t, leaf.get_any(index + t));
-            }
+            destination.init(false, 0);
+            leaf.for_each(index..index + rows, |value| destination.push_typed(value));
         }
     }
 

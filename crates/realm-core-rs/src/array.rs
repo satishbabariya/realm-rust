@@ -172,6 +172,11 @@ impl<'a> NodeView<'a> {
         Elements::new(self.payload, self.header.width(), self.header.size())
     }
 
+    /// The elements of a node that is that of an `ArrayUnsigned`.
+    pub(crate) fn unsigned_elements(self) -> crate::unsigned_ints::Elements<'a> {
+        crate::unsigned_ints::Elements::new(self.payload, self.header.width() as u8, self.header.size())
+    }
+
     /// As [`Array::child_at`].
     pub(crate) fn child_at(self, ndx: usize) -> NodeRef {
         assert!(self.header.has_refs() && ndx < self.header.size());
@@ -604,10 +609,7 @@ impl Array {
         let width = dst.width();
         dst.alloc(dest_begin + (self.len() - ndx), width); // Throws
 
-        let (from, to) = (self.elements(), dst.payload_mut());
-        for i in ndx..from.len() {
-            format::set_w(to, width, dest_begin + (i - ndx), from.get(i));
-        }
+        format::copy_to(self.elements(), ndx..self.len(), dst.payload_mut(), width, dest_begin);
         self.truncate(ndx); // Throws
     }
 

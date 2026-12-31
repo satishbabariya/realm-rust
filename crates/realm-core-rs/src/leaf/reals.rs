@@ -66,6 +66,11 @@ impl<T: Real> Reals<T> {
         T::read(&self.0.payload()[ndx * T::WIDTH..][..T::WIDTH])
     }
 
+    /// The elements in `range`, as [`number`](Self::number) gives them.
+    pub(crate) fn numbers(&self, range: Range<usize>) -> impl Iterator<Item = T> + '_ {
+        self.0.payload()[range.start * T::WIDTH..range.end * T::WIDTH].chunks_exact(T::WIDTH).map(T::read)
+    }
+
     #[inline]
     pub(crate) fn get(&self, ndx: usize) -> Option<T> {
         Some(self.number(ndx)).filter(|number| !number.is_null())

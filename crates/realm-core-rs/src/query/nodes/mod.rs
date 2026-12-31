@@ -367,7 +367,7 @@ impl All {
     pub(crate) fn aggregate(&mut self, cluster: &Cluster, state: &mut QueryState) {
         let end = cluster.len();
         if self.is_empty() {
-            _ = (0..end).all(|row| state.match_row(cluster, row));
+            state.match_rows(cluster, 0..end);
             return;
         }
         let mut start = 0;

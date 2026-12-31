@@ -77,6 +77,15 @@ impl Texts {
         }
     }
 
+    /// Calls `visit` with the index and the value of each element in `range` until it returns false. Returns whether it never did.
+    #[inline]
+    pub(crate) fn try_each<'a>(&'a self, mut range: Range<usize>, mut visit: impl FnMut(usize, Option<&'a [u8]>) -> bool) -> bool {
+        match &self.format {
+            Medium(blobs) if !range.is_empty() => blobs.try_each(range, visit),
+            _ => range.all(|ndx| visit(ndx, self.get(ndx))),
+        }
+    }
+
     /// Changes the leaf to one that can have `value`. The order in which this makes and frees the nodes decides where they are.
     fn make_room_for(&mut self, value: Option<&[u8]>) {
         let len = value.map_or(0, <[u8]>::len);

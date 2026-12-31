@@ -39,7 +39,7 @@ use inner::Inner;
 use iterator::TreeIterator;
 use node::Node;
 
-use crate::array::{ArrayCell, MemRef, Place};
+use crate::array::{ArrayCell, MemRef, NodeView, Place};
 use crate::cluster::{Cluster, Owner};
 use crate::error_codes::code;
 use crate::obj::{key_unresolved, CascadeState, Obj, State, NULL_KEY};
@@ -112,7 +112,7 @@ impl ClusterTree {
 
     /// `is_valid`: whether there is an object with this key.
     pub(crate) fn contains(&self, key: i64) -> bool {
-        self.len() != 0 && self.root().try_get(key as u64, &mut State::new())
+        self.len() != 0 && self.locate(key).is_some()
     }
 
     /// `get(ObjKey)`. Throws if there is no such object.
@@ -133,8 +133,21 @@ impl ClusterTree {
 
     /// `try_get(ObjKey)`: where the object is.
     pub(crate) fn state(&self, key: i64) -> Option<State> {
-        let mut state = State::new();
-        (key != NULL_KEY && self.root().try_get(key as u64, &mut state)).then_some(state)
+        (key != NULL_KEY).then(|| self.locate(key)).flatten()
+    }
+
+    fn locate(&self, key: i64) -> Option<State> {
+        let root = &self.root().array;
+        let (alloc, mut mem, mut key) = (root.allocator(), root.mem(), key as u64);
+        loop {
+            // SAFETY: the node is one of the tree, which does not change here.
+            let node = unsafe { NodeView::at(mem, alloc) };
+            if !node.header.is_inner_bptree_node() {
+                return Cluster::find_in(node, key).map(|index| State { split_key: 0, mem, index });
+            }
+            let (child, key_in_child) = Inner::step_down(node, key)?;
+            (mem, key) = (alloc.node(child), key_in_child);
+        }
     }
 
     /// `get(size_t ndx, ObjKey&)`: the key of an object, and where it is. Throws if there are not that

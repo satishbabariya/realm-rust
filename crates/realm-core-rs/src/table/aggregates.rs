@@ -44,7 +44,7 @@ pub(crate) fn aggregate(t: &Table, state: &mut QueryState) {
     // Throws
     t.clusters.traverse(|cluster| {
         state.set_cluster(cluster); // Throws
-        _ = (0..cluster.len()).all(|row| state.match_row(cluster, row));
+        state.match_rows(cluster, 0..cluster.len());
         Step::Next
     });
 }
