@@ -249,7 +249,9 @@ struct Driver {
         size_t size = 0;
         if (!realm_list_size(list, &size))
             return print_error();
-        size_t ndx = index(size);
+        // If the first insertion into a nested list fails, C++ does not tell the list around it that it has a new root, and that
+        // damages the file. `failed_first_insertion` in the tests of the crate `realm` has this case.
+        size_t ndx = depth > 0 && size == 0 ? 0 : index(size);
         bool deletes_itself = false;
         // Many more that add than that clear, so that lists grow to more than one leaf.
         switch (size_t op = random.below(100); type == RLM_PROPERTY_TYPE_MIXED && op < 12 ? 100 + op % 6 : op) {

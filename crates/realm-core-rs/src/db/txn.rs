@@ -170,6 +170,11 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
         this.write_transaction_open.set(true);
     }
     this.alloc.set_read_only(false);
+    // A process that was killed in a commit has written pages, but the version is the old one. In that case C++ writes with the IVs
+    // that it knows, so that a second crash can destroy a page.
+    if this.write_monitor().is_some_and(|monitor| monitor.others_have_written()) {
+        this.alloc.refresh_encrypted_pages(); // Throws
+    }
 }
 
 /// `void DB::do_end_write() noexcept`
@@ -179,6 +184,9 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
 pub unsafe fn db_do_end_write(this: &Db) {
     noexcept(|| {
         this.info().next_served.fetch_add(1, Ordering::Relaxed);
+        if let Some(monitor) = this.write_monitor() {
+            monitor.end_write();
+        }
         let _lock = this.mutex.lock(); // Throws
         this.alloc.set_read_only(true);
         this.write_transaction_open.set(false);

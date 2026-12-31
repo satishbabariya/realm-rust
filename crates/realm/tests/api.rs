@@ -609,6 +609,34 @@ fn watching_while_others_write() -> Result<()> {
     Ok(())
 }
 
+/// An insertion that fails also makes the root of a nested collection, which changes the list around it.
+#[test]
+fn failed_first_insertion() -> Result<()> {
+    let directory = Directory::new("failed-insertion");
+    let class = Class::new("Page").property(Property::new("list", Type::Any).list());
+    let config = directory.config().class(class);
+    let page = config.clone().open()?.write(|tx| {
+        let mut page = tx.create("Page")?;
+        let mut list = page.list("list")?;
+        for i in 0..100 {
+            assert!(list.insert_list(0)?.insert(7, i).is_err());
+            assert!(list.insert_dictionary(1)?.insert("a.b", i).is_err());
+            list.insert(2, i)?;
+        }
+        Ok::<_, Error>(page.key())
+    })?;
+    let realm = config.open()?;
+    let page = realm.get(page)?.unwrap();
+    let list = page.list("list")?;
+    assert_eq!(list.len()?, 300);
+    for i in 0..100 {
+        assert_eq!(list.list(3 * i)?.len()?, 0);
+        assert_eq!(list.dictionary(3 * i + 1)?.len()?, 0);
+        assert_eq!(list.get::<i64>(3 * i + 2)?, 99 - i as i64);
+    }
+    Ok(())
+}
+
 /// Lists and dictionaries as values, in properties of any type.
 #[test]
 fn collections_as_values() -> Result<()> {

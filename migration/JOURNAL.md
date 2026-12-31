@@ -7522,6 +7522,10 @@ means to do. The bytes of the files change only where C++ writes outside of an a
   has only short strings in such a list, because the transaction can go on after the error.
 - **A full-text search for the start of a word, when a word in the index ends with a level** (`helpe*` and the word `help`: a level is for 4
   bytes). C++ takes the key of the object for the ref of the next level, and reads the memory there. The port finds nothing there.
+- **An insertion into a new nested list or dictionary that fails,** because of an index that is too large or a link to an object that does
+  not exist. `ensure_created` has made the root by then, and its ref is written to the collection around it. C++ tells the other accessors
+  of that only at the end of `insert`. So the list around it goes on with old nodes, and the next change damages the file. The
+  `collections` probe found this in 1 of 2,000 runs, and now makes no such mistake. The port tells the others when the root is new.
 - `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
   checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
   each of 20 seeds stopped the process.
@@ -8222,7 +8226,8 @@ What they found is in C++ too, by its code. The port does something else now:
   of the new page, so nothing notices. The state `INCOMPLETE` is for that. This was not seen with C++, but only in the port, after another
   fix had made it more likely.
 - **Two crashes in the write of the same encrypted page** would destroy it: after the first, the page has the previous IV, and the next
-  write replaced that one. `interrupted` has these pages. (From the code, not seen.)
+  write replaced that one. `interrupted` has these pages. A process that is killed in a commit leaves the old version, so the next writer
+  would not look at the pages again. `WriteMonitor::others_have_written` tells it to. (From the code and a review, not seen.)
 - `copy_changes` writes only the words of a decrypted page that differ, because other threads read nodes in it. C++ does this only for the
   thread sanitizer.
 - `FileStream` encrypted a page several times when it was written in parts.

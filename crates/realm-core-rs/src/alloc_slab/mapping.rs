@@ -251,7 +251,7 @@ impl SlabAlloc {
     }
 
     /// `schedule_refresh_of_outdated_encrypted_pages()`: another process can have changed the file.
-    fn refresh_encrypted_pages(&self) {
+    pub(crate) fn refresh_encrypted_pages(&self) {
         if let Some(encryption) = self.file().encryption() {
             encryption.mark_data_as_possibly_stale(); // Throws
         }
