@@ -17,7 +17,7 @@ use super::scheduler::SchedulerHandle;
 use super::schema::{SchemaHandle, SchemaSource};
 use super::{user_code, wrap_err};
 use crate::callback_registry::Notify;
-use crate::error::{noexcept, Error};
+use crate::error::{noexcept, Error, OrThrow};
 use crate::error_codes::code;
 use crate::object_store::binding_context::BindingContext;
 use crate::object_store::object_store::find_table;
@@ -244,7 +244,7 @@ pub extern "C" fn realm_get_library_version_numbers(
 /// `realm_t* realm_open(const realm_config_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_open(config: &ConfigHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Handle::new(Realm::open(config.config.clone())))) // Throws
+    wrap_err(|| Some(Handle::new(Realm::open(config.config.clone()).or_throw())))
 }
 
 /// `bool realm_convert_with_config(const realm_t*, const realm_config_t*, bool merge_with_existing)`
@@ -303,7 +303,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, d
             throw_foreign(Class::StdLogicError, b"basic_string: construction from null is not valid")
         }
         // SAFETY: same contract.
-        delete_files(unsafe { CStr::from_ptr(path) }.to_bytes(), did_delete_realm); // Throws
+        delete_files(unsafe { CStr::from_ptr(path) }.to_bytes(), did_delete_realm).or_throw();
         true
     })
 }
@@ -490,7 +490,7 @@ pub(crate) extern "C-unwind" fn realm_from_thread_safe_reference(
         let reference: Option<&RealmReference> = reference.and_then(AnyHandle::get);
         // The first call takes the realm out of the reference.
         let realm = reference.and_then(RealmReference::take).unwrap_or_else(|| throw_tsr_mismatch());
-        let realm = Realm::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())); // Throws
+        let realm = Realm::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())).or_throw();
         Some(Handle::new(realm))
     })
 }

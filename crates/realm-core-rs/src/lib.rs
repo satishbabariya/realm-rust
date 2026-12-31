@@ -18,6 +18,8 @@
 // The rules for unsafe code (.claude/rules/unsafe-rust.md) hold for every module.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+// An error that nobody looks at is lost. A merge of two changes can bring one in.
+#![deny(unused_must_use)]
 
 // What a program in Rust has to link. The hybrid has it from CMake.
 #[cfg_attr(target_vendor = "apple", link(name = "c++"))]

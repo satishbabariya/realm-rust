@@ -93,7 +93,7 @@ impl Realm {
     /// `reset_file(schema, changes_required)`: deletes the file, and makes a new one. The result is the schema of that.
     fn reset_file(&self) -> Schema {
         self.transaction.set(None);
-        self.coordinator().delete_and_reopen(); // Throws
+        self.coordinator().delete_and_reopen().or_throw();
 
         let (version, schema) = self.read_schema(); // Throws
         self.schema.set(Arc::new(schema.clone()));

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::windows::WriteWindowMgr;
+use crate::error::OrThrow;
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
 use crate::db::{durability, WriteMonitor};
@@ -56,7 +57,7 @@ impl<'a> GroupCommitter<'a> {
         self.window_mgr.flush_all_mappings(); // Throws
         if to_disk {
             self.window_mgr.sync_all_mappings(); // Throws
-            barrier(self.alloc.file()); // Throws
+            barrier(self.alloc.file()).or_throw();
         }
 
         // The window is still there, because nothing else was mapped.
@@ -71,7 +72,7 @@ impl<'a> GroupCommitter<'a> {
         window.flush(); // Throws
         if to_disk {
             window.sync(); // Throws
-            barrier(self.alloc.file()); // Throws
+            barrier(self.alloc.file()).or_throw();
         }
     }
 }

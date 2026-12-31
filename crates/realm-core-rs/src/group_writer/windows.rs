@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
-use crate::error::noexcept;
 use crate::db::{durability, WriteMonitor};
+use crate::error::{noexcept, OrThrow};
 use crate::file::{get_size, File, MapBase};
 
 /// `WriteWindowMgr::MapWindow`: a part of the file in memory. Its destructor writes it to the disk.
@@ -25,7 +25,7 @@ fn align_down(r#ref: usize, alignment: usize) -> usize {
 /// possible, but nothing after the end of the file.
 fn window_size(file: &File, base_ref: usize, alignment: usize, start_ref: usize, size: usize) -> usize {
     let wanted = start_ref.wrapping_add(size).wrapping_sub(base_ref).max(alignment);
-    let file_size = get_size(file) as usize; // Throws
+    let file_size = get_size(file).or_throw() as usize;
     wanted.min(file_size.wrapping_sub(base_ref))
 }
 
@@ -35,7 +35,7 @@ impl MapWindow {
         let base_ref = align_down(start_ref, alignment);
         let window_size = window_size(file, base_ref, alignment, start_ref, size); // Throws
         let mut map = MapBase::new();
-        map.map(file, Access::ReadWrite, window_size, base_ref as i64); // Throws
+        map.map(file, Access::ReadWrite, window_size, base_ref as i64).or_throw();
         if let Some(mapping) = map.encryption() {
             mapping.set_marker(monitor);
         }
@@ -55,9 +55,9 @@ impl MapWindow {
             return false;
         }
         let window_size = window_size(file, self.base_ref, self.alignment, start_ref, size); // Throws
-        self.map.sync(); // Throws
-        self.map.unmap();
-        self.map.map(file, Access::ReadWrite, window_size, self.base_ref as i64); // Throws
+        self.map.sync().or_throw();
+        self.map.unmap().or_throw();
+        self.map.map(file, Access::ReadWrite, window_size, self.base_ref as i64).or_throw();
         true
     }
 
@@ -69,7 +69,7 @@ impl MapWindow {
     /// `sync()`
     pub(super) fn sync(&self) {
         self.flush(); // Throws
-        self.map.sync(); // Throws
+        self.map.sync().or_throw();
     }
 
     /// `translate(ref)`: the address of a part of the file in this window.
@@ -80,7 +80,7 @@ impl MapWindow {
     /// `encryption_read_barrier(start, size)`: decrypts what is there, which will be written to.
     pub(super) fn read_barrier(&self, start: *const u8, size: usize) {
         if let Some(mapping) = self.map.encryption() {
-            mapping.read_barrier(start, size, true); // Throws
+            mapping.read_barrier(start, size, true).or_throw();
         }
     }
 
@@ -96,8 +96,8 @@ impl MapWindow {
 impl Drop for MapWindow {
     fn drop(&mut self) {
         noexcept(|| {
-            self.map.sync(); // Throws
-            self.map.unmap();
+            self.map.sync().or_throw();
+            self.map.unmap().or_throw();
         })
     }
 }

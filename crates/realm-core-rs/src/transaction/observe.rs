@@ -13,6 +13,7 @@
 
 use super::advance_read::Observer;
 use super::{acquire_write_lock, Stage, Transaction};
+use crate::error::OrThrow;
 use crate::cxx::OnDrop;
 use crate::db::{read_lock_check, throw_wrong_transaction_state, Instant, Printable, ReadLockInfo, VersionId};
 use crate::obj::throw_illegal_operation;
@@ -83,7 +84,7 @@ impl Transaction {
         let group = self.group();
         // Since we had the write lock, we already have the latest encrypted pages
         // in memory.
-        group.slab_alloc().update_reader_view(file_size as usize); // Throws
+        group.slab_alloc().update_reader_view(file_size as usize).or_throw();
         group.update_allocator_wrappers(false);
         // SAFETY: the transaction has a read lock on the version, and the allocator has mapped it.
         unsafe { group.advance_transact(top_ref, None, false) }; // Throws

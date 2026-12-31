@@ -3,6 +3,7 @@
 use super::commit_helper::AsyncCommitHelper;
 use super::options::DbOptions;
 use super::*;
+use crate::error::Error;
 use crate::unique_function::UniqueFunction;
 
 // ---------------------------------------------------------------------------
@@ -80,7 +81,7 @@ impl Db {
 }
 
 /// `auto db = std::make_shared<DB>(Private(), options); open(*db); return db;`
-fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> DbRef {
+fn create(options: &DbOptions, open: impl FnOnce(&Db) -> Result<(), Error>) -> Result<DbRef, Error> {
     let mut db = Arc::<Db>::new_uninit();
     // SAFETY: this constructs the database, which stays in place.
     let mut db = unsafe {
@@ -93,8 +94,8 @@ fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> DbRef {
         unsafe { this.commit_helper.replace(Some(AsyncCommitHelper::new(this))) }; // Throws
     }
     _ = db.weak_this.set(Arc::downgrade(&db));
-    open(&db); // Throws
-    DbRef(db)
+    open(&db)?;
+    Ok(DbRef(db))
 }
 
 /// How [`DbRef::open`] opens a database.
@@ -114,7 +115,7 @@ pub(crate) struct OpenSettings<'a> {
 impl DbRef {
     /// Opens a database that has the default logger and asynchronous writes. Unless it is immutable, it has a history
     /// for notifications, and a missing file is made.
-    pub(crate) fn open(settings: &OpenSettings) -> DbRef {
+    pub(crate) fn open(settings: &OpenSettings) -> Result<DbRef, Error> {
         let OpenSettings { path, encryption_key, in_memory, is_immutable, allow_file_format_upgrade, temp_dir } = *settings;
         let mut options = DbOptions::new();
         options.enable_async_writes = true;
@@ -131,13 +132,14 @@ impl DbRef {
         // SAFETY: the key has 64 bytes. The database keeps the new history.
         create(options, |db| unsafe {
             if is_immutable {
-                return open::db_open(db, path, options); // Throws
+                return open::db_open(db, path, options);
             }
             let history = db.history.get_or_init(|| Box::new(Replication::new()));
             if path.is_empty() {
-                open::db_open_in_memory(db, history, options) // Throws
+                open::db_open_in_memory(db, history, options); // Throws
+                Ok(())
             } else {
-                open::db_open_repl(db, history, path, options) // Throws
+                open::db_open_repl(db, history, path, options)
             }
         })
     }

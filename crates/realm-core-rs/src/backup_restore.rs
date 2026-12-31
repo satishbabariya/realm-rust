@@ -14,7 +14,7 @@ use core::ffi::CStr;
 use std::time::SystemTime;
 
 use crate::abi::layout as L;
-use crate::error::attempt;
+use crate::error::Error;
 use crate::file::{
     file_copy, file_exists, file_move, file_remove, file_try_remove, get_file_pos, get_free_space,
     get_size_static_path, last_write_time, File,
@@ -68,101 +68,102 @@ impl<'a> BackupHandler<'a> {
     }
 
     /// The first accepted version that has a backup.
-    fn accepted_backup(&self) -> Option<i32> {
-        ACCEPTED_VERSIONS.into_iter().find(|version| self.with_backup(*version, file_exists)) // Throws
+    fn accepted_backup(&self) -> Result<Option<i32>, Error> {
+        for version in ACCEPTED_VERSIONS {
+            if self.with_backup(version, file_exists)? {
+                return Ok(Some(version));
+            }
+        }
+        Ok(None)
     }
 
     /// Adds a line to the log, if a new logger logs this level. `fmt` gets the time, the name and the age.
-    fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) {
+    fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) -> Result<(), Error> {
         let log_path = [self.path, b".backup-log"].concat();
-        let file = File::open_new(&log_path, Mode::Append); // Throws
+        let file = File::open_new(&log_path, Mode::Append)?;
         let time = time_text(now()); // Throws
         if LogCategory::Storage.default_level() > level {
-            return;
+            return Ok(());
         }
         let age_arg = age.map_or(Printable::Empty, Printable::double);
         let args = [Printable::bytes(&time), Printable::bytes(name), age_arg];
         let args = if age.is_some() { &args[..] } else { &args[..2] };
         let write = |message: &[u8]| {
             let line = [level_prefix(level).as_bytes(), message, b"\n"].concat();
-            file.write(get_file_pos(&file), &line); // Throws
+            file.write(get_file_pos(&file)?, &line)
         };
-        write(&format(fmt, args)); // Throws
+        write(&format(fmt, args))
     }
 
     /// `must_restore_from_backup(current_version)`
-    pub(crate) fn must_restore(&self, current_version: i32) -> bool {
-        current_version != 0 && !is_accepted_file_format(current_version) && self.accepted_backup().is_some() // Throws
+    pub(crate) fn must_restore(&self, current_version: i32) -> Result<bool, Error> {
+        Ok(current_version != 0 && !is_accepted_file_format(current_version) && self.accepted_backup()?.is_some())
     }
 
     /// `restore_from_backup()`
-    pub(crate) fn restore(&self) {
-        // Throws
-        if let Some(version) = self.accepted_backup() {
+    pub(crate) fn restore(&self) -> Result<(), Error> {
+        if let Some(version) = self.accepted_backup()? {
             self.with_backup(version, |name| {
-                self.log(L::LogLevel_info, c"%1 : Restoring from backup: %2", name, None); // Throws
-                file_move(name, self.path); // Throws
-            });
+                self.log(L::LogLevel_info, c"%1 : Restoring from backup: %2", name, None)?;
+                file_move(name, self.path)
+            })?;
         }
+        Ok(())
     }
 
     /// `cleanup_backups()`: every failure is ignored.
     pub(crate) fn delete_old_backups(&self) {
         let now = now();
         for version in VERSIONS_TO_DELETE {
-            _ = attempt(|| {
-                self.with_backup(version, |name| {
-                    // Throws
-                    if !file_exists(name) {
-                        return;
-                    }
-                    let age = now.wrapping_sub(last_write_time(name)) as f64; // Throws
-                    if age > MAX_AGE {
-                        let fmt = c"%1 : Removing old backup: %2   (age %3)";
-                        self.log(L::LogLevel_info, fmt, name, Some(age)); // Throws
-                        file_remove(name); // Throws
-                    }
-                });
+            _ = self.with_backup(version, |name| -> Result<(), Error> {
+                if !file_exists(name)? {
+                    return Ok(());
+                }
+                let age = now.wrapping_sub(last_write_time(name)?) as f64;
+                if age > MAX_AGE {
+                    let fmt = c"%1 : Removing old backup: %2   (age %3)";
+                    self.log(L::LogLevel_info, fmt, name, Some(age))?;
+                    file_remove(name)?;
+                }
+                Ok(())
             });
         }
     }
 
     /// `backup_realm_if_needed(current_version, target_version)`
-    pub(crate) fn back_up_if_needed(&self, current: i32, target: i32) {
+    pub(crate) fn back_up_if_needed(&self, current: i32, target: i32) -> Result<(), Error> {
         if current != 0 && current < target {
-            self.with_backup(current, |name| self.back_up(name)); // Throws
+            self.with_backup(current, |name| self.back_up(name))?;
         }
+        Ok(())
     }
 
     /// Copies the file to `name`, if there is no such file and enough space.
-    fn back_up(&self, name: &[u8]) {
-        // Throws
-        if file_exists(name) {
-            return;
+    fn back_up(&self, name: &[u8]) -> Result<(), Error> {
+        if file_exists(name)? {
+            return Ok(());
         }
-        let mut insufficient = false;
-        _ = attempt(|| {
-            let free = get_free_space(self.path); // Throws
-            if free < get_size_static_path(self.path).wrapping_mul(2) {
-                self.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None); // Throws
-                insufficient = true;
+        let is_insufficient = || -> Result<bool, Error> {
+            let free = get_free_space(self.path)?;
+            if free < get_size_static_path(self.path)?.wrapping_mul(2) {
+                self.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None)?;
+                return Ok(true);
             }
-        });
-        if insufficient {
-            return;
+            Ok(false)
+        };
+        if is_insufficient().unwrap_or(false) {
+            return Ok(());
         }
-        self.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None); // Throws
+        self.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None)?;
         let part = &[name, b".part"].concat();
-        let copied = attempt(|| {
-            file_copy(self.path, part, true); // Throws
-            file_move(part, name); // Throws
-            self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
-        });
-        if copied.is_err() {
-            _ = attempt(|| {
-                file_try_remove(part); // Throws
-                file_try_remove(name); // Throws
-            });
+        let copy = || {
+            file_copy(self.path, part, true)?;
+            file_move(part, name)?;
+            self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None)
+        };
+        if copy().is_err() {
+            _ = file_try_remove(part).and_then(|_| file_try_remove(name));
         }
+        Ok(())
     }
 }

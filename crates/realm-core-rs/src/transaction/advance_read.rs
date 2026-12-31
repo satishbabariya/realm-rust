@@ -10,6 +10,7 @@
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
 use super::{Stage, Transaction};
+use crate::error::OrThrow;
 use crate::array::LocalArray;
 use crate::db::txn::{db_release_read_lock, ReadLockGuard};
 use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
@@ -55,7 +56,7 @@ impl Transaction {
 
         // Synchronize the reader's view of the file.
         let alloc = self.group().slab_alloc();
-        alloc.update_reader_view(file_size as usize); // Throws
+        alloc.update_reader_view(file_size as usize).or_throw();
         self.group().update_allocator_wrappers(writable);
         let top = LocalArray::new(alloc.alloc_ref());
         // SAFETY: the new read lock keeps the version, and the allocator has mapped it.
