@@ -1,43 +1,28 @@
-# nmdb
+# realm-rust
 
-nmdb is a database for apps, written in Rust. It keeps objects, links between them, and queries over them in one file, and it needs no server.
+The comparison of [nmdb](https://github.com/satishbabariya/nmdb) with [Realm Core](https://github.com/realm/realm-core) 14.14. The engine of nmdb began here as
+a translation of Realm Core from C++ to Rust, and it still has to write the same files.
 
-```rust
-let person = Class::new("Person")
-    .primary_key("id", Type::Int)
-    .property(Property::new("name", Type::String).indexed());
-let mut database = Config::new("people.nmdb").class(person).open()?;
+**To use the database, go to [nmdb](https://github.com/satishbabariya/nmdb).** This repository is only for checking it.
 
-database.write(|tx| {
-    tx.create_with_key("Person", 1)?.set("name", "Ada")?;
-    Ok(())
-})?;
-```
+Realm Core in C++ and Realm Core with its engine replaced by that of nmdb do the same work, and their files must be the same, byte for byte, except
+for bytes that nothing uses. `make verify` checks that. It runs on x86-64 and ARM for each change here, and for each change of nmdb.
 
-The guide to the Rust crate is in [`crates/nmdb`](crates/nmdb), and [`examples/notes`](examples/notes) is a whole program that uses it.
+- `nmdb/` is the repository nmdb, as a submodule.
+- `crates/realm-capi` has the `realm_*` functions of Realm Core's C API on top of that engine. They are only for the comparison.
+- `upstream/` is Realm Core itself, as a submodule, without changes.
+- `harness/` and `migration/` have the work that both do, and the checks.
 
-**It is not finished.** The API will change, it runs only on Linux and macOS, and it is not on crates.io.
-
-## It is independent of Realm
-
-nmdb began as a port of [Realm Core](https://github.com/realm/realm-core) 14.14 from C++ to Rust, and it reads and writes the same files. It is
-an independent project: MongoDB, the owner of Realm, does not make, endorse or support it. "Realm" is a trademark of MongoDB, Inc.
-
-The `realm_*` functions are in `crates/realm-capi`, only for the tests that compare them with the original. The comments in the engine name the
-files of Realm Core that it comes from.
-
-## How it is tested
-
-The original in C++ and the port in Rust do the same work, and their files must be the same, byte for byte, except for bytes that nothing uses.
-`make verify` checks that, and runs on x86-64 and ARM for each change. [CLAUDE.md](CLAUDE.md) explains the method and the commands, and
-[migration/JOURNAL.md](migration/JOURNAL.md) has what was learned on the way.
+[CLAUDE.md](CLAUDE.md) explains the method and the commands, and [migration/JOURNAL.md](migration/JOURNAL.md) has what was learned on the way.
 
 ```
-git clone --recurse-submodules https://github.com/satishbabariya/nmdb
-cd nmdb
-cargo test --release -p nmdb    # the tests of the Rust API
-make verify                     # the comparison with C++, which builds Realm Core first
+git clone --recurse-submodules https://github.com/satishbabariya/realm-rust
+cd realm-rust
+make corpus     # old files, for the check that both can open them
+make verify     # the whole comparison, which builds Realm Core first
 ```
+
+This is an independent project: MongoDB, the owner of Realm, does not make, endorse or support it. "Realm" is a trademark of MongoDB, Inc.
 
 ## License
 

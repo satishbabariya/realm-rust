@@ -1,10 +1,10 @@
-The code in crates/ comes from Realm Core (see NOTICE), and parts of Realm Core come from the
+The code in crates/ and nmdb/crates/ comes from Realm Core (see NOTICE), and parts of Realm Core come from the
 projects below. This file has their notices. It covers what the Rust code is based on, and not
 what upstream/ has beside that: upstream/THIRD-PARTY-NOTICES is for Realm Core itself.
 
 1) S2 Geometry
 --------------
-crates/nmdb-core/src/s2/ is a translation of parts of this library. It was changed.
+nmdb/crates/nmdb-core/src/s2/ is a translation of parts of this library. It was changed.
 
 Copyright 2005 Google Inc. All Rights Reserved.
 
@@ -12,7 +12,7 @@ Licensed under the Apache License, Version 2.0. The text of the license is in LI
 
 2) Bison
 --------
-crates/nmdb-core/src/parser/bison_tables.rs has the tables of a parser that Bison generated, and
+nmdb/crates/nmdb-core/src/parser/bison_tables.rs has the tables of a parser that Bison generated, and
 grammar.rs has the loop that uses them. The special exception below applies.
 
 Skeleton implementation for Bison LALR(1) parsers in C++
@@ -51,7 +51,7 @@ private implementation details that can be changed or removed.
 
 3) libc++
 ---------
-The hash functions in crates/nmdb-core/src/string_data.rs come from this library. They were changed.
+The hash functions in nmdb/crates/nmdb-core/src/string_data.rs come from this library. They were changed.
 libc++ had two licenses at that time. This is the MIT license.
 
 Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT
@@ -100,7 +100,7 @@ THE SOFTWARE.
 
 5) Intel Decimal Floating-Point Math Library
 --------------------------------------------
-The conversion of floating-point numbers in crates/nmdb-core/src/decimal128.rs comes from this
+The conversion of floating-point numbers in nmdb/crates/nmdb-core/src/decimal128.rs comes from this
 library and was changed. decimal_arithmetic.rs gives the same results as the library, but is not a
 translation of it.
 
@@ -134,7 +134,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 6) JSON for Modern C++
 ----------------------
-crates/nmdb-core/src/json.rs accepts the same documents as this library.
+nmdb/crates/nmdb-core/src/json.rs accepts the same documents as this library.
 
 MIT License
 

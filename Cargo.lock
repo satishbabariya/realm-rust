@@ -148,32 +148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "nmdb"
-version = "0.0.0"
-dependencies = [
- "nmdb-core",
-]
-
-[[package]]
-name = "nmdb-core"
-version = "0.0.0"
-dependencies = [
- "aes",
- "cbc",
- "hmac",
- "libc",
- "sha1",
- "sha2",
-]
-
-[[package]]
-name = "notes"
-version = "0.1.0"
-dependencies = [
- "nmdb",
-]
-
-[[package]]
 name = "realm-capi"
 version = "0.0.0"
 dependencies = [

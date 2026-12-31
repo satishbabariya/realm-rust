@@ -1,3 +1,6 @@
 [submodule "upstream"]
 	path = upstream
 	url = https://github.com/realm/realm-core.git
+[submodule "nmdb"]
+	path = nmdb
+	url = https://github.com/satishbabariya/nmdb

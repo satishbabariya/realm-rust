@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/nmdb-core", "crates/nmdb", "crates/realm-capi", "examples/notes"]
-default-members = ["crates/nmdb-core", "crates/realm-capi"]
+members = ["crates/realm-capi"]
+# The engine, with a workspace of its own.
+exclude = ["nmdb"]
 
 # A root workspace so all artifacts land in ./target/, which is where
 # harness/CMakeLists.txt looks for librealm_capi.a. Without this, cargo would

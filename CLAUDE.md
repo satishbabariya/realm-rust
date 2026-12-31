@@ -14,13 +14,21 @@ A port can be behaviourally perfect and still produce an incompatible file (e.g.
 always widening to 64-bit). Byte-identity is the only check that catches that class
 of bug, which is why it is the gate.
 
+## The engine is in another repository
+
+`nmdb/` is a submodule: https://github.com/satishbabariya/nmdb. Changes to the engine, the Rust API and the sample app go there, with a pull
+request there. Its CI job `compare` runs `make verify` of this repository with the new commit.
+
+If a change needs one here too (a trace, the C API, a check), use a branch of the same name in both repositories: `compare` takes that branch.
+Merge the one in nmdb first. Then set `nmdb/` here to the merged commit of its `main`, and merge this one.
+
 ## The three stacks
 
 | Name | What it is | Built by |
 |---|---|---|
 | **oracle** | pure C++ realm-core from `upstream/` | `make oracle` → `build/oracle/` |
-| **hybrid** | the same C++ tree, with ported units replaced by Rust via `crates/` | `make hybrid` → `build/hybrid/` |
-| **rust** | the eventual pure-Rust crate | not buildable standalone yet |
+| **hybrid** | the same C++ tree, with ported units replaced by Rust: the engine in `nmdb/`, and its C API in `crates/realm-capi` | `make hybrid` → `build/hybrid/` |
+| **rust** | nmdb, the pure-Rust crates | `cargo test --release --workspace` in `nmdb/` |
 
 `harness/trace_runner.cpp` is compiled once per stack. Both binaries consume the same
 `.trace` files and write `.realm` files. `harness/compare_realm.py` byte-compares them.
@@ -65,7 +73,7 @@ Use `/port-unit <path>` — it enforces the sequence. The short version:
 
 1. Read the C++ unit *and* its call sites. Note every place element width, alignment,
    or ref encoding is decided.
-2. Write the Rust in `crates/nmdb-core/src/` behind a `#[no_mangle] extern "C"`
+2. Write the Rust in `nmdb/crates/nmdb-core/src/` behind a `#[no_mangle] extern "C"`
    surface matching the C++ symbol exactly.
 3. Wire it into the hybrid build by removing the C++ TU from the hybrid target.
 4. `make diff-test`. On divergence, read the offset that `compare_realm.py` reports —

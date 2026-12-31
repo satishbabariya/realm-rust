@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crates/nmdb-core/src/parser/flex_tables.rs from the flex output
+"""Generate nmdb/crates/nmdb-core/src/parser/flex_tables.rs from the flex output
 upstream/src/realm/parser/generated/query_flex.cpp (DFA tables and
 the action of each rule) and the token numbers in
 generated/query_bison.hpp.

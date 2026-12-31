@@ -2,6 +2,7 @@
 description: On-disk format rules for porting realm-core to Rust. These describe how the file is laid out and what breaks it.
 paths:
   - "crates/**/*.rs"
+  - "nmdb/crates/**/*.rs"
   - "harness/**"
 ---
 

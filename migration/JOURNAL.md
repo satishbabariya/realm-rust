@@ -8507,3 +8507,13 @@ The type `Realm` of the API is `Database`, and so are the names inside: `RealmRe
 What stays in the engine: comments that name a file, type or macro of realm-core (the license asks for the origin), the constants of
 `abi/layout.rs`, which are compared with C++, and the names that other programs see (section "The C API is a crate of its own"). Examples
 and tests call a file `.nmdb` now. The engine does not look at the name.
+
+## The engine has a repository of its own
+
+`crates/nmdb`, `crates/nmdb-core` and `examples/notes` are in https://github.com/satishbabariya/nmdb now, with a new history that starts after
+commit 5010a02 of this repository. It is the submodule `nmdb/` here. Paths in the sections above are from before that.
+
+- `realm-capi` still compiles the source files of the engine (`include!` of `nmdb/crates/nmdb-core/src/modules.rs`).
+- nmdb is not a member of the workspace here: it has a workspace and a `Cargo.lock` of its own. Two lock files can have different versions of
+  the few dependencies (`aes`, `sha2` and so on), so update both together.
+- The unsafe count, the layout check and the generators stay here, and read and write files in `nmdb/`.
