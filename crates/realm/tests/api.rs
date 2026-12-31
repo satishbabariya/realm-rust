@@ -216,7 +216,9 @@ fn embedded_objects() -> Result<()> {
         company.create_embedded("main")?.set("city", "Paris")?;
         company.create_embedded("main")?.set("city", "London")?;
         let mut others = company.list("others")?;
-        others.push_embedded()?.set("city", "Rome")?;
+        others.push_embedded()?.set("city", "Paris")?;
+        others.object(0)?.set("city", "Rome")?;
+        assert!(others.object(1).is_err());
         others.insert_embedded(0)?.set("city", "Oslo")?;
         assert!(others.insert_embedded(3).is_err());
         company.dictionary("named")?.insert_embedded("home")?.set("city", "Bern")?;
@@ -772,7 +774,7 @@ fn full_text() -> Result<()> {
     let body = || Property::new("body", Type::String);
     let count = |realm: &Realm, words: &str| realm.query("Page", "body TEXT $0", &[words.into()])?.len();
     // The index can come later, also in place of another one. A migration without a function made one that was empty.
-    for (i, before) in [body(), body().indexed()].into_iter().enumerate() {
+    for (i, before) in [body(), body().full_text().indexed()].into_iter().enumerate() {
         for has_function in [false, true] {
             let config = |body| Config::new(directory.0.join(format!("{i}-{has_function}.realm"))).class(class(body));
             let mut realm = config(before.clone()).open()?;
@@ -784,7 +786,7 @@ fn full_text() -> Result<()> {
             })?;
             assert!(count(&realm, "rust").is_err());
             drop(realm);
-            let mut new = config(body().full_text()).schema_version(1);
+            let mut new = config(body().indexed().full_text()).schema_version(1);
             if has_function {
                 new = new.migration(|_, _| Ok(()));
             }
@@ -913,6 +915,7 @@ fn copies_and_compacting() -> Result<()> {
     assert!(realm.write_copy(path("copy.realm"), None).is_err());
     assert_eq!(std::fs::read(path("copy.realm")).unwrap(), before);
     assert!(realm.write_copy(path("nowhere/copy.realm"), None).is_err());
+    assert!(realm.write_copy(path("zero\0.realm"), None).is_err() && !path("zero").exists());
     assert!(Config::new(path("secret.realm")).open().is_err());
     for config in [Config::new(path("copy.realm")), Config::new(path("secret.realm")).encryption_key([7; 64])] {
         assert_eq!(names(&config.open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Alan", "Grace"]);

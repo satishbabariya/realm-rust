@@ -113,6 +113,25 @@ fn everyday_use() {
     assert_eq!(notes.run(&["empty-trash"]), "Deleted 1 notes.\n");
     assert_eq!(notes.run(&["empty-trash"]), "Deleted 0 notes.\n");
     assert!(notes.fails(&["show", "1"]).contains("no note 1"));
+    // The number of a deleted note is not used again.
+    assert_eq!(notes.run(&["add", "Short", "--body", "--help"]), "Added note 4.\n");
+    assert!(notes.run(&["show", "4"]).ends_with("--help\n"));
+    notes.run(&["delete", "4"]);
+    notes.run(&["empty-trash"]);
+    assert_eq!(notes.run(&["add", "Shorter"]), "Added note 5.\n");
+    // The last changed one is the first.
+    notes.run(&["tag", "2", "work", "tree"]);
+    assert_eq!(notes.titles(&[]), ["Trees", "Shorter", "Größe"]);
+    // A second file with the same name takes the place of the first.
+    std::fs::write(notes.0.join("data"), "new").unwrap();
+    notes.run(&["attach", "2", "copy"]);
+    notes.run(&["attach", "2", "data"]);
+    notes.run(&["attach", "2", "data"]);
+    assert_eq!(notes.run(&["show", "2"]).matches("File data (3 bytes)").count(), 1);
+    // Never over a file that exists, such as that of the notes.
+    assert!(notes.fails(&["export", "notes.realm"]).contains("exists"));
+    assert!(notes.fails(&["extract", "2", "data", "notes.realm"]).contains("exists"));
+    assert!(notes.fails(&["show", "2", "--trash"]).contains("no option"));
     assert!(!notes.run(&["show", "2"]).contains("Link from"));
     notes.run(&["--file", "backup.realm", "restore", "1"]);
     assert!(notes.run(&["--file", "backup.realm", "show", "1"]).contains("File data (4 bytes)"));

@@ -27,6 +27,8 @@ pub fn directory(path: &Path) -> io::Result<Vec<Draft>> {
 /// `# Title`, or it is the name of the file.
 fn file(name: &str, text: &str) -> Draft {
     let mut draft = Draft::default();
+    // Files from Windows
+    let text = &*text.replace("\r\n", "\n");
     let mut body = text;
     if let Some((head, rest)) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
         body = rest;
@@ -64,6 +66,8 @@ mod tests {
         assert_eq!((&*draft.title, &*draft.body), ("Soup", "Boil water.\n"));
         assert_eq!(draft.tags, ["food", "winter"]);
         assert_eq!(draft.details, [("author".into(), "Ada".into())]);
+        let draft = file("a", "---\r\ntags: food\r\n---\r\n# Soup\r\n\r\nBoil\r\n");
+        assert_eq!((&*draft.title, &*draft.body, draft.tags.len()), ("Soup", "Boil\n", 1));
         let draft = file("a", "# Soup\n\nBoil water.");
         assert_eq!((&*draft.title, &*draft.body), ("Soup", "Boil water."));
         let draft = file("a", "---\nno end");

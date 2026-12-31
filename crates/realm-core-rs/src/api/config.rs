@@ -61,13 +61,16 @@ impl Property {
     /// The property has an index, which makes queries for equal values fast.
     pub fn indexed(mut self) -> Self {
         self.is_indexed = true;
+        self.is_full_text = false;
         self
     }
 
     /// The property has an index of the words in its texts, which a query with `TEXT` needs. `body TEXT 'rust -file data*'` finds the
-    /// texts with the word `rust` and one that starts with `data`, but without `file`.
+    /// texts with the word `rust` and one that starts with `data`, but without `file`. A property has one index, so this takes the
+    /// place of [`indexed`](Self::indexed), and the reverse.
     pub fn full_text(mut self) -> Self {
         self.is_full_text = true;
+        self.is_indexed = false;
         self
     }
 

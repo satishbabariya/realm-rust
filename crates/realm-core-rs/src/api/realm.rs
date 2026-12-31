@@ -3,7 +3,6 @@
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
-use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +17,9 @@ use crate::c_api::query::keypath_mapping;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::results::Results as CoreResults;
-use crate::object_store::shared_realm::{RealmConfig, RealmRef};
+use crate::file::{file_sync, Access, Create, File};
+use crate::group::HistoryPart;
+use crate::object_store::shared_realm::RealmRef;
 use crate::parser::driver::{table_query, Arguments, QueryArg};
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{create_object, create_object_with_primary_key, find_primary_key, get_primary_key_column, remove_object};
@@ -156,17 +157,17 @@ impl Realm {
     /// realm does not count. Fails if there is a file at `path`.
     pub fn write_copy(&self, path: impl AsRef<Path>, key: Option<[u8; 64]>) -> Result<()> {
         let path = path.as_ref();
-        let config = RealmConfig {
-            path: path.as_os_str().as_bytes().into(),
-            encryption_key: key.map(Vec::from).unwrap_or_default(),
-            ..RealmConfig::default()
-        };
-        let written = attempt(|| self.view.realm.convert(&config, false)).and_then(|()| {
-            // The core does not wait until the disk has the data.
-            let synced = File::open(path).and_then(|file| file.sync_all());
-            synced.map_err(|error| Error::new(code::FileOperationFailed, format!("{}: {error}", path.display())))
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.contains(&0) {
+            return Err(Error::new(code::InvalidArgument, format!("The path {path:?} has a zero byte")));
+        }
+        let mut file = File::new();
+        attempt(|| file.open(bytes, Access::ReadWrite, Create::Must))?;
+        let written = attempt(|| {
+            self.view.realm.transaction().group().write_file(&file, key.as_ref(), 0, HistoryPart::All); // Throws
+            file_sync(&file); // Throws
         });
-        if written.as_ref().is_err_and(|error| error.code() != code::FileAlreadyExists) {
+        if written.is_err() {
             // A part of a realm, such as when the disk is full. A second try would fail because of it.
             let _ = std::fs::remove_file(path);
         }

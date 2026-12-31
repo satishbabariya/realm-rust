@@ -22,26 +22,26 @@ notes [--file FILE] COMMAND
   tag ID [TAG]...                          Gives a note these tags and no others.
   pin ID, unpin ID                         Keeps a note at the top, or no longer.
   link ID ID                               Makes a link from the first note to the second.
-  attach ID FILE                           Copies a file into a note.
-  extract ID NAME FILE                     Writes an attachment to a file.
+  attach ID FILE                           Copies a file into a note, in place of one with its name.
+  extract ID NAME FILE                     Writes an attachment to a new file.
   delete ID, restore ID                    Moves a note to the trash, or back.
   empty-trash                              Deletes the notes in the trash.
   tags                                     Lists the tags.
   import DIRECTORY                         Adds the Markdown files of a directory.
-  export FILE                              Writes all notes as JSON. '-' is the standard output.
+  export FILE                              Writes all notes as JSON to a new file. '-' is the standard output.
   backup FILE                              Writes a copy of the realm file.
   compact                                  Makes the realm file as small as possible.
   watch                                    Shows changes until the program is stopped.
   serve [PORT]                             Shows the notes in the browser. The port is 8080 if there is none.
 
-The file is $NOTES_FILE, or notes.realm in the current directory.
+After -- there are no more options. The file is $NOTES_FILE, or notes.realm in the current directory.
 ";
 
 type Any<T> = Result<T, Box<dyn Error>>;
 
 fn main() {
     let mut out = BufWriter::new(io::stdout().lock());
-    let result = run(std::env::args().skip(1).collect(), &mut out).and_then(|()| Ok(out.flush()?));
+    let result = Arguments::new(std::env::args().skip(1)).and_then(|arguments| run(arguments, &mut out)).and_then(|()| Ok(out.flush()?));
     if let Err(error) = result {
         // `notes list | head` closes the output early, which is no error.
         if error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe) {
@@ -53,19 +53,60 @@ fn main() {
     }
 }
 
-/// Takes `name VALUE` out of the arguments.
-fn option(arguments: &mut Vec<String>, name: &str) -> Any<Option<String>> {
-    let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(None) };
-    if at + 1 == arguments.len() {
-        return Err(format!("{name} needs a value").into());
-    }
-    arguments.remove(at);
-    Ok(Some(arguments.remove(at)))
+/// What stands after the name of the program. A value can look like an option, such as in `--body --help`.
+#[derive(Default)]
+struct Arguments {
+    words: Vec<String>,
+    file: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    tags: Vec<String>,
+    is_trash: bool,
+    is_help: bool,
 }
 
-fn flag(arguments: &mut Vec<String>, name: &str) -> bool {
-    let at = arguments.iter().position(|argument| argument == name);
-    at.map(|at| arguments.remove(at)).is_some()
+impl Arguments {
+    fn new(mut all: impl Iterator<Item = String>) -> Any<Self> {
+        let mut result = Self::default();
+        while let Some(argument) = all.next() {
+            let mut value = || all.next().ok_or_else(|| format!("{argument} needs a value"));
+            match &*argument {
+                "--file" => result.file = Some(value()?),
+                "--title" => result.title = Some(value()?),
+                "--body" => result.body = Some(value()?),
+                "--tag" => result.tags.push(value()?),
+                "--trash" => result.is_trash = true,
+                "--help" => result.is_help = true,
+                "--" => result.words.extend(all.by_ref()),
+                option if option.starts_with("--") => return Err(format!("There is no option {option}").into()),
+                _ => result.words.push(argument),
+            }
+        }
+        Ok(result)
+    }
+
+    /// Fails if there is an option that the command does not have.
+    fn check(&self, command: &str) -> Any<()> {
+        for (option, is_there, commands) in [
+            ("--title", self.title.is_some(), &["edit"][..]),
+            ("--body", self.body.is_some(), &["add", "edit"]),
+            ("--tag", !self.tags.is_empty(), &["add", "list"]),
+            ("--trash", self.is_trash, &["list"]),
+        ] {
+            if is_there && !commands.contains(&command) {
+                return Err(format!("{command} has no option {option}").into());
+            }
+        }
+        if command == "list" && self.tags.len() > 1 {
+            return Err("list has only one --tag".into());
+        }
+        Ok(())
+    }
+}
+
+/// A new file. One that exists stays as it is: it could even be the one with the notes.
+fn create(path: &str) -> Any<std::fs::File> {
+    std::fs::File::create_new(path).map_err(|error| format!("{path}: {error}").into())
 }
 
 fn text(value: String) -> Any<String> {
@@ -85,27 +126,24 @@ fn found(id: &str, found: bool) -> Any<()> {
     if found { Ok(()) } else { Err(format!("There is no note {id}").into()) }
 }
 
-fn run(mut arguments: Vec<String>, out: &mut impl Write) -> Any<()> {
-    let file = option(&mut arguments, "--file")?.map(PathBuf::from).or_else(|| std::env::var_os("NOTES_FILE").map(PathBuf::from));
-    let file = file.unwrap_or_else(|| "notes.realm".into());
-    if arguments.is_empty() || flag(&mut arguments, "--help") {
+fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
+    let [command, words @ ..] = &*arguments.words else {
+        out.write_all(HELP.as_bytes())?;
+        return Ok(());
+    };
+    if arguments.is_help {
         out.write_all(HELP.as_bytes())?;
         return Ok(());
     }
-    let command = arguments.remove(0);
-    let mut tags = Vec::new();
-    if matches!(&*command, "add" | "list") {
-        while let Some(tag) = option(&mut arguments, "--tag")? {
-            tags.push(tag);
-        }
-    }
-    let body = if matches!(&*command, "add" | "edit") { option(&mut arguments, "--body")?.map(text).transpose()? } else { None };
-    let title = if command == "edit" { option(&mut arguments, "--title")? } else { None };
-    let trash = command == "list" && flag(&mut arguments, "--trash");
-    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    arguments.check(command)?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let file = arguments.file.map(PathBuf::from).or_else(|| std::env::var_os("NOTES_FILE").map(PathBuf::from));
+    let file = file.unwrap_or_else(|| "notes.realm".into());
+    let (title, tags, trash) = (arguments.title, arguments.tags, arguments.is_trash);
+    let body = arguments.body.map(text).transpose()?;
 
     let mut realm = store::config(&file).open().map_err(|error| format!("{} does not open: {error}", file.display()))?;
-    match (&*command, &*arguments) {
+    match (&**command, &*words) {
         ("add", [title]) => {
             let draft = Draft { title: title.to_string(), body: body.unwrap_or_default(), tags, ..Draft::default() };
             let id = realm.write(|tx| store::add(tx, &draft))?;
@@ -142,7 +180,7 @@ fn run(mut arguments: Vec<String>, out: &mut impl Write) -> Any<()> {
         }
         ("tag", [id, tags @ ..]) => {
             let number = number(id)?;
-            found(id, realm.write(|tx| store::set_tags(tx, number, tags.iter().copied()))?)?;
+            found(id, realm.write(|tx| Ok::<_, realm::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
         }
         ("pin" | "unpin", [id]) => {
             let number = number(id)?;
@@ -165,7 +203,7 @@ fn run(mut arguments: Vec<String>, out: &mut impl Write) -> Any<()> {
         }
         ("extract", [id, name, path]) => {
             let data = store::attachment(&realm, number(id)?, name)?.ok_or_else(|| format!("Note {id} has no file {name:?}"))?;
-            std::fs::write(path, data).map_err(|error| format!("{path}: {error}"))?;
+            create(path)?.write_all(data).map_err(|error| format!("{path}: {error}"))?;
         }
         ("empty-trash", []) => {
             let count = realm.write(store::empty_trash)?;
@@ -183,7 +221,7 @@ fn run(mut arguments: Vec<String>, out: &mut impl Write) -> Any<()> {
         }
         ("export", ["-"]) => json::export(&realm, out)?,
         ("export", [path]) => {
-            let mut file = BufWriter::new(std::fs::File::create(path)?);
+            let mut file = BufWriter::new(create(path)?);
             json::export(&realm, &mut file)?;
             file.flush()?;
         }
@@ -240,6 +278,8 @@ fn watch(realm: &mut realm::Realm, out: &mut impl Write) -> Any<()> {
         realm.refresh()?;
         let changes = watch.changes();
         if changes.iter().all(realm::Changes::is_empty) {
+            // The first changes are empty. The next indexes are those of the list of now.
+            shown = store::list(realm, &Filter::default())?;
             continue;
         }
         let now = store::list(realm, &Filter::default())?;

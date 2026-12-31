@@ -98,7 +98,7 @@ fn send_changes(mut stream: TcpStream, mut realm: Realm) -> io::Result<()> {
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
     loop {
         // The realm goes to the new version, because it would keep the old one in the file.
-        let changed = realm.changed().wait(Duration::from_secs(15)).and_then(|changed| realm.refresh().map(|_| changed));
+        let changed = realm.changed().wait(Duration::from_secs(15)).and_then(|changed| Ok(realm.refresh()? || changed));
         match changed {
             Ok(true) => stream.write_all(b"data: changed\n\n")?,
             // Without this, nobody would notice that the browser is gone.

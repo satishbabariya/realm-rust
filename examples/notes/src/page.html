@@ -53,7 +53,9 @@
 </main>
 <script>
   const $ = id => document.getElementById(id);
-  let open = null, dirty = false, asked = 0;
+  let open = null, dirty = false, asked = 0, saving = false;
+  // Another number after each input and each other note, so that a late answer does not replace what is newer.
+  let revision = 0;
 
   async function ask(path, values) {
     const answer = await fetch(path, values && { method: "POST", body: new URLSearchParams(values) });
@@ -93,6 +95,7 @@
   function fill(note) {
     open = note;
     dirty = false;
+    revision++;
     for (const name of ["title", "body"]) $(name).value = note?.[name] ?? "";
     $("tags").value = note?.tags.join(", ") ?? "";
     $("pin").hidden = $("delete").hidden = !note;
@@ -114,23 +117,48 @@
   }
   async function show(id) {
     if (dirty && !confirm("Leave this note without saving it?")) return;
-    fill(await ask("/api/notes/" + id));
+    const mine = ++revision;
+    const note = await ask("/api/notes/" + id);
+    if (revision == mine) fill(note);
     await list();
   }
 
-  $("form").oninput = () => { dirty = true; };
+  $("form").oninput = () => { dirty = true; revision++; };
   $("form").onsubmit = attempt(async () => {
-    const values = Object.fromEntries(new FormData($("form")));
-    const id = open ? open.id : await ask("/api/notes", values);
-    if (open) await ask("/api/notes/" + id, values);
-    dirty = false;
-    await show(id);
-    $("message").textContent = "Saved.";
+    if (saving) return;
+    saving = true;
+    try { await save(); } finally { saving = false; }
   });
+  async function save() {
+    const mine = revision, note = open, values = Object.fromEntries(new FormData($("form")));
+    const id = note ? note.id : await ask("/api/notes", values);
+    if (note) await ask("/api/notes/" + id, values);
+    if (revision == mine) {
+      dirty = false;
+      await show(id);
+      if (open?.id == id && !dirty) $("message").textContent = "Saved.";
+      return;
+    }
+    // The user went on writing. If that is in the note that is new now, the next save must change it.
+    if (!note && !open) {
+      open = await ask("/api/notes/" + id);
+      $("pin").hidden = $("delete").hidden = false;
+    }
+    await list();
+  }
   const act = (yes, no, is) => attempt(async () => {
-    const action = is() ? no : yes;
-    await ask(`/api/notes/${open.id}/${action}`, {});
-    if (action == "delete") { fill(null); await list(); } else await show(open.id);
+    const action = is() ? no : yes, mine = revision, id = open.id;
+    if (action == "delete" && dirty && !confirm("Delete this note without saving it?")) return;
+    await ask(`/api/notes/${id}/${action}`, {});
+    if (action == "delete" && revision == mine) fill(null);
+    else if (!dirty && open?.id == id) await show(id);
+    else if (open?.id == id) {
+      // The text that is not saved stays.
+      Object.assign(open, { pinned: action == "pin" || (action != "unpin" && open.pinned), trash: action == "delete" });
+      $("pin").textContent = open.pinned ? "Unpin" : "Pin";
+      $("delete").textContent = open.trash ? "Restore" : "Delete";
+    }
+    await list();
   });
   $("pin").onclick = act("pin", "unpin", () => open.pinned);
   $("delete").onclick = act("delete", "restore", () => open.trash);
@@ -142,8 +170,8 @@
   changes.onmessage = changes.onopen = attempt(async () => {
     await list();
     if (open && !dirty) {
-      const id = open.id, note = await ask("/api/notes/" + id).catch(() => null);
-      if (open?.id == id && !dirty && JSON.stringify(note) != JSON.stringify(open)) fill(note);
+      const mine = revision, id = open.id, note = await ask("/api/notes/" + id).catch(() => null);
+      if (revision == mine && JSON.stringify(note) != JSON.stringify(open)) fill(note);
     } else if (open) {
       $("message").textContent = "The notes changed while you were writing. Saving replaces this note.";
     }

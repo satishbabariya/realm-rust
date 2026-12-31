@@ -8171,7 +8171,7 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 `examples/notes` is a program for notes, in the terminal and in the browser, that was written to try the API for Rust. `cargo test --release -p
 notes` runs it as several programs at once, kills it during imports, and opens a file of its first version.
 
-- It needed things that the API did not have: the index for `TEXT` queries, `SystemTime`, `objects()` of lists and sets, `min`, `max`, `sum`
+- It needed things that the API did not have: the index for `TEXT` queries, `SystemTime`, `objects()` of lists and sets, `ListMut::object`, `min`, `max`, `sum`
   and `average`, `find_mut`, `index_of`, `delete_where`, `write_copy` and `compact`. All are in `src/api/` now.
 - **A full-text index that a migration adds was empty if the migration had no function.** `apply_post_migration_changes` makes the changes a
   second time then, and C++ (`object_store.cpp`, `AddIndex` there) adds a general index instead, which takes the place of the first one. The

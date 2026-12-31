@@ -66,7 +66,8 @@ pub fn config(path: &Path) -> Config {
         .embedded()
         .property(Property::new("name", Type::String))
         .property(Property::new("data", Type::Binary));
-    Config::new(path).class(note).class(tag).class(attachment).schema_version(2).migration(migrate)
+    let counter = Class::new("Counter").primary_key("name", Type::String).property(Property::new("last", Type::Int));
+    Config::new(path).class(note).class(tag).class(attachment).class(counter).schema_version(2).migration(migrate)
 }
 
 /// Version 1 had the tags as one text, such as "home, garden", and only the time of the last change.
@@ -173,7 +174,11 @@ pub fn attachment<'r>(realm: &'r View, id: i64, name: &str) -> Result<Option<&'r
 
 /// Adds a note and returns its number.
 pub fn add(tx: &mut Transaction, draft: &Draft) -> Result<i64> {
-    let id = tx.all("Note")?.max::<i64>("id")?.unwrap_or(0) + 1;
+    // A number is not used again after its note is deleted, because someone could still have it open. A file of version 1 has no counter.
+    let largest = tx.all("Note")?.max::<i64>("id")?.unwrap_or(0);
+    let mut counter = tx.find_or_create("Counter", "Note")?.0;
+    let id = largest.max(counter.get("last")?) + 1;
+    counter.set("last", id)?;
     let now = SystemTime::now();
     let mut note = tx.create_with_key("Note", id)?;
     note.set("title", &draft.title)?.set("body", &draft.body)?.set("created", now)?.set("changed", now)?;
@@ -221,9 +226,15 @@ pub fn link(tx: &mut Transaction, from: i64, to: i64) -> Result<bool> {
     })
 }
 
+/// Adds a file. It takes the place of one with the same name.
 pub fn attach(tx: &mut Transaction, id: i64, name: &str, data: &[u8]) -> Result<bool> {
     edit(tx, id, |note| {
-        note.list("attachments")?.push_embedded()?.set("name", name)?.set("data", data)?;
+        let mut files = note.list("attachments")?;
+        let names: Vec<String> = files.view().objects().map(|file| file?.get("name")).collect::<Result<_>>()?;
+        match names.iter().position(|known| known == name) {
+            Some(index) => files.object(index)?.set("data", data)?,
+            None => files.push_embedded()?.set("name", name)?.set("data", data)?,
+        };
         Ok(())
     })
 }

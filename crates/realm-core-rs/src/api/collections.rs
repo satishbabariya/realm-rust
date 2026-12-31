@@ -265,6 +265,11 @@ impl ListMut<'_> {
         self.0 .0.embedded(|core| core.insert_embedded(index))
     }
 
+    /// The object that the element at `index` is a link to, for changes.
+    pub fn object(&mut self, index: usize) -> Result<ObjectMut<'_>> {
+        self.0.object(index).map(ObjectMut::new)
+    }
+
     /// The list that is the element at `index`, for changes.
     pub fn list(&mut self, index: usize) -> Result<ListMut<'_>> {
         self.0.list(index).map(ListMut)

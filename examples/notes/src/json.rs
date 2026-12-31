@@ -72,7 +72,10 @@ pub fn export(realm: &View, out: &mut impl Write) -> Result<(), Box<dyn std::err
 pub fn date(time: SystemTime) -> String {
     let seconds = match time.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_secs() as i64,
-        Err(before) => -(before.duration().as_secs() as i64),
+        Err(before) => {
+            let before = before.duration();
+            -(before.as_secs() as i64) - i64::from(before.subsec_nanos() > 0)
+        }
     };
     let (days, minutes) = (seconds.div_euclid(86400), seconds.rem_euclid(86400) / 60);
     // The days since 0000-03-01, in parts of 400 years. The leap day is the last of a year then.
@@ -97,5 +100,6 @@ mod tests {
         assert_eq!(super::date(UNIX_EPOCH), "1970-01-01 00:00");
         assert_eq!(super::date(UNIX_EPOCH + Duration::from_secs(1_709_210_096)), "2024-02-29 12:34");
         assert_eq!(super::date(UNIX_EPOCH - Duration::from_secs(60)), "1969-12-31 23:59");
+        assert_eq!(super::date(UNIX_EPOCH - Duration::from_millis(60_500)), "1969-12-31 23:58");
     }
 }
