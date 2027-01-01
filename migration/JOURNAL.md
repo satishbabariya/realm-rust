@@ -8606,6 +8606,18 @@ up the stack or run without an end. The engine has limits instead, and a query a
 
 These are differences from C++ only for queries that nobody writes by hand. The files do not change.
 
+Within these limits, a query can still take long, such as `LIKE` with a long pattern on a long text. So `time_limit.rs` has a limit for the time of
+a thread, which C++ does not have. Nothing sets it in the C API.
+
+- What a query does many times calls `step`, which counts down in a variable of the thread and looks at the clock every 4096 steps. It throws
+  `ExecutionTimeLimitExceeded` when the time is over. **Only code of queries may call it**, and nothing that changes nodes: an error in the middle of a
+  change would leave a tree that does not fit together.
+- A new loop in a query needs a `step`. Where the loop runs for each byte or each row, one for a whole leaf or a long value is enough. `LIKE` took five
+  times as long with one for each byte, so it has two versions of its loop, and only the one for long texts counts.
+- The notifiers never have a limit (`without_time_limit`). They can run in the thread that has one, such as in a refresh or at the start of a write, and
+  after an error in them their changes would be lost, also those for other threads. So a live result has no limit, and a store of `nmdb-bridge` with a time limit
+  does not use one, and makes the answer again after each commit.
+
 ## WebAssembly
 
 The engine runs in web browsers as `wasm32-wasip1` (`system/wasi.rs` in nmdb), and the package for JavaScript is in `web/` there. `make wasm-check`
