@@ -44,6 +44,7 @@ make diff-test           # oracle vs hybrid, every trace — the real gate (unus
 make compare-check       # the file comparison finds a change in every byte that counts
 make api-check           # random C API operations, and each stack reads the files of the other
 make format-compat       # both stacks open every legacy .realm in migration/corpus/
+make wasm-check          # the engine on this computer vs as WebAssembly (needs Node.js 24, not in verify, but in CI)
 make verify              # doctor + build both + determinism + diff-test + api-check + format-compat
 ```
 

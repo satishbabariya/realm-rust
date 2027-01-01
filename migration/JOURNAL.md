@@ -8597,7 +8597,7 @@ They are in `swift/` and `kotlin/` in nmdb. What both need is in the crate `nmdb
 `nmdb-server` in nmdb takes the texts of queries from anyone with a token, so a query must not be able to end the process. In C++, a text can use
 up the stack or run without an end. The engine has limits instead, and a query above them is an error:
 
-- **100 levels** of conditions, brackets and calculations. That fits in a thread with 512 KB of stack, and in one with 2 MB in a build for debugging.
+- **100 levels** of conditions, calculations and the brackets that change something. That fits in a thread with 512 KB of stack, and in one with 2 MB in a build for debugging.
 - **100 links in a path, and 1,048,576 visits of objects for each object** that a path with more than one link starts from. `best.@links.Person.best`
   doubles what it visits with every repetition, so the length alone is no limit.
 - **32 properties** in the `SORT` and `DISTINCT` of a query.
@@ -8617,3 +8617,21 @@ a thread, which C++ does not have. Nothing sets it in the C API.
 - The notifiers never have a limit (`without_time_limit`). They can run in the thread that has one, such as in a refresh or at the start of a write, and
   after an error in them their changes would be lost, also those for other threads. So a live result has no limit, and a store of `nmdb-bridge` with a time limit
   does not use one, and makes the answer again after each commit.
+
+## WebAssembly
+
+The engine runs in web browsers as `wasm32-wasip1` (`system/wasi.rs` in nmdb), and the package for JavaScript is in `web/` there. `make wasm-check`
+compares its files with those of a 64-bit computer.
+
+- **An address is in the file.** The integer that stands for null in a list of 64-bit integers comes from the address of the list, if the list has
+  no free one. Addresses of 32 bits gave other values, so there the engine sets a bit that makes them look like those of a 64-bit
+  computer. `compare_realm.py` already accepts any such value, and did not have to change.
+- **There are no maps of files.** The used parts of the file are copies in memory, and each write barrier writes to the file. That is the order in
+  which the engine already says what it changed, for encrypted files. Parts that overlap have to get the change too.
+- **There is no lock file.** One instance has the file, and the list of versions is in its memory. That list could not grow without a file; C++ writes
+  behind its end then. Now it moves to a larger copy.
+- **A file must be claimed before it is opened**, because a database in memory empties the file. The review of nmdb 7 found that.
+- **Errors need unwinding**, and the standard library for the target has none. `web/cargo.sh` compiles it again (`-Zbuild-std`).
+- **`malloc` grows the memory by 64 KB each time**, and V8 looks for garbage after each. 100,000 new objects took 3 s with that and 0.75 s without.
+- **Node.js 22 crashes** in its own WASI code while a program writes some megabytes. Version 24 does not.
+- Computers with 32 bits (`i686`) are still not possible: the alignment of 64-bit integers is 4 there.

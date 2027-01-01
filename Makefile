@@ -77,7 +77,7 @@ else
   N :=
 endif
 
-.PHONY: layout-check compare-check api-check crash-check speed help doctor oracle hybrid harness traces determinism-check diff-test \
+.PHONY: wasm-check layout-check compare-check api-check crash-check speed help doctor oracle hybrid harness traces determinism-check diff-test \
         format-compat verify corpus shim-report clean clean-out rust fault-check
 
 help:
@@ -268,6 +268,35 @@ diff-test: oracle hybrid
 	    printf "  $(R)FAIL$(N) %s\n" "$$n"; \
 	    $(COMPARE) --skip-padding $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid || true; \
 	    fail=1; \
+	  fi; \
+	done; \
+	exit $$fail
+
+# ---------------------------------------------------------------------------
+# wasm-check — does the engine write the same files as WebAssembly?
+#
+# A program makes the same random changes on this computer and as WebAssembly in Node.js 24, and the files must be the same as in
+# `diff-test`. The traces need C++, so they cannot run there. What needs a memory of 32 bits to go wrong is not in the other checks.
+# It is not a part of `verify`, because it needs Node.js and the Rust target wasm32-wasip1 with the component rust-src.
+# ---------------------------------------------------------------------------
+WASM_SEEDS := 1 2 3 4 5 6
+WASM_TARGET := $(BUILD)/wasm
+WASM_PROGRAM := --release -p nmdb --example random_changes
+
+wasm-check:
+	@mkdir -p $(OUT)/wasm
+	@cd $(ROOT)/nmdb && CARGO_TARGET_DIR=$(WASM_TARGET) cargo build $(WASM_PROGRAM)
+	@cd $(ROOT)/nmdb && CARGO_TARGET_DIR=$(WASM_TARGET) web/cargo.sh build $(WASM_PROGRAM)
+	@fail=0; \
+	for seed in $(WASM_SEEDS); do \
+	  rm -rf $(OUT)/wasm/$$seed.*; \
+	  $(WASM_TARGET)/release/examples/random_changes $(OUT)/wasm/$$seed.native.nmdb $$seed 100 || exit 1; \
+	  node --no-warnings $(ROOT)/nmdb/web/run-wasi.mjs $(WASM_TARGET)/wasm32-wasip1/release/examples/random_changes.wasm \
+	    $(OUT)/wasm/$$seed.wasm.nmdb $$seed 100 || exit 1; \
+	  if $(COMPARE) --skip-padding $(OUT)/wasm/$$seed.native.nmdb $(OUT)/wasm/$$seed.wasm.nmdb --label-a native --label-b wasm; then \
+	    printf "  $(G)pass$(N) seed %s\n" "$$seed"; \
+	  else \
+	    printf "  $(R)FAIL$(N) seed %s\n" "$$seed"; fail=1; \
 	  fi; \
 	done; \
 	exit $$fail
