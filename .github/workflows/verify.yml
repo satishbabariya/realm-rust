@@ -70,3 +70,19 @@ jobs:
       - name: ccache stats
         if: always()
         run: ccache -s
+
+  # The comparison of the engine as WebAssembly needs no C++.
+  wasm:
+    name: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init nmdb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          rustup toolchain install stable --profile minimal --target wasm32-wasip1 --component rust-src
+          rustup default stable
+      - run: make wasm-check
